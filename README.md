@@ -1,0 +1,133 @@
+# medimg-kaggle
+
+Puente entre el catálogo de modelos de **[MedMLX](https://github.com/MedMLX/medmlx)**
+(implementaciones nativas en MLX para Apple Silicon) y sus **implementaciones
+originales en PyTorch/upstream**, para poder ejecutarlas como trabajos (jobs)
+en GPUs de Kaggle, ya que MLX solo corre en Apple Silicon y el equipo trabaja
+en Windows/Linux.
+
+## Propósito
+
+MedMLX empaqueta ~19 modelos de imagen médica (TotalSegmentator, nnU-Net v2,
+MedSAM2, SynthSeg, VISTA-3D, etc.) convertidos a MLX. Este proyecto:
+
+1. Documenta, en `models/catalog.yaml`, de qué repositorio/implementación
+   PyTorch original proviene cada modelo MedMLX, sus pesos, su licencia y
+   cómo instalarlo.
+2. Provee adaptadores Python (`src/medimg_kaggle/adapters/`) con una interfaz
+   común (`Adapter.run(input_path, output_dir, **opts) -> RunResult`) para
+   ejecutar esas implementaciones originales. Hoy hay un adaptador real para
+   **TotalSegmentator**; el resto son *stubs* que indican explícitamente qué
+   falta portar (`StubAdapter`, ver `adapters/stubs.py`).
+3. Genera y envía trabajos a Kaggle (`kaggle/`, `src/medimg_kaggle/jobs.py`,
+   `cli.py`) para correr un modelo sobre un dataset de Kaggle en una GPU
+   remota, sin necesitar Apple Silicon.
+4. Expone opcionalmente un servidor MCP (`mcp_server.py`) para que un agente
+   de IA liste modelos y envíe trabajos.
+
+## Estructura
+
+```
+models/catalog.yaml          catálogo: 21 entradas (19 paquetes MedMLX + MedGemma + reason-ct-tools)
+src/medimg_kaggle/
+  adapters/
+    base.py                  interfaz Adapter / RunResult
+    totalsegmentator.py       adaptador real (llama a la API Python de TotalSegmentator)
+    stubs.py                  StubAdapter genérico para el resto de modelos
+  catalog.py                  carga y consulta models/catalog.yaml
+  jobs.py                      generate_job / push_job / job_status
+  cli.py                        `medimg-kaggle list-models|generate-job|push-job|job-status`
+  mcp_server.py                servidor MCP opcional (list_models, submit_job, job_status)
+kaggle/
+  runner_template.py          plantilla del script que corre dentro del kernel de Kaggle
+  kernel-metadata.json         plantilla de metadata del kernel (GPU e internet habilitados)
+tests/                         pruebas con mocks (sin credenciales, sin red, sin pesos reales)
+```
+
+## Instalación
+
+```sh
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+# Para correr TotalSegmentator de verdad (requiere PyTorch + GPU/CPU):
+pip install -e ".[totalseg]"
+# Para el servidor MCP opcional:
+pip install -e ".[mcp]"
+```
+
+## Uso con Kaggle
+
+1. Revisa `models/catalog.yaml` para elegir el `id` del modelo que quieres
+   correr y confirmar su licencia (ver sección de licencias abajo).
+2. Sube tus imágenes (NIfTI `.nii.gz` o carpetas DICOM, **ya des-identificadas**)
+   como un dataset privado de Kaggle.
+3. Genera el trabajo:
+
+   ```sh
+   medimg-kaggle generate-job --model totalsegmentator \
+     --dataset tu_usuario/tu-dataset-de-ct --out jobs/mi-trabajo
+   ```
+
+   Esto crea `jobs/mi-trabajo/` con `runner.py`, `kernel-metadata.json`, una
+   copia de este paquete y del catálogo, listos para subirse como un kernel
+   de Kaggle con GPU e internet habilitados (para descargar pesos del modelo
+   si hacen falta).
+
+4. Revisa el job generado y, cuando estés conforme, envíalo:
+
+   ```sh
+   medimg-kaggle push-job jobs/mi-trabajo --execute
+   ```
+
+   **Por defecto `push-job` hace un *dry run*** (no ejecuta nada, solo
+   muestra el comando `kaggle kernels push -p ...`). Hace falta `--execute` y
+   tener configuradas las credenciales de la CLI de Kaggle (`~/.kaggle/kaggle.json`)
+   para que realmente se suba y corra.
+
+5. Consulta el estado:
+
+   ```sh
+   medimg-kaggle job-status tu_usuario/mi-trabajo
+   ```
+
+6. Dentro del kernel, `runner.py` recorre `/kaggle/input/<dataset>` buscando
+   archivos `*.nii.gz`/`*.nii` y carpetas DICOM, corre el adaptador del
+   modelo sobre cada uno, y escribe las salidas más un `manifest.json` en
+   `/kaggle/working/outputs`.
+
+### Modelos sin adaptador real todavía
+
+Para cualquier `id` del catálogo que no sea `totalsegmentator`, el adaptador
+es un `StubAdapter`: lanza `NotImplementedError` con el repositorio upstream y
+el comando `pip install` necesario para portarlo. Esto es intencional: cada
+modelo nuevo requiere revisar su licencia e implementación antes de
+automatizarlo.
+
+## Advertencias importantes
+
+- **Ningún dato de paciente real debe salir de la clínica sin
+  des-identificación completa** (eliminar metadatos DICOM identificables,
+  nombres, fechas, UIDs vinculables, etc.) antes de subirlo a un dataset de
+  Kaggle, que es una plataforma externa.
+- **Cada modelo tiene su propia licencia**, documentada en
+  `models/catalog.yaml` (`license_code`, `license_weights`, `license_flags`).
+  Antes de usar un modelo, en especial en un contexto comercial o clínico,
+  verifica si está marcado como `non_commercial` (uso no comercial/académico
+  solamente), `gated` (requiere solicitar acceso, p. ej. SAM 3 o MedGemma) o
+  `custom` (términos propios que hay que leer, p. ej. licencias de NVIDIA o
+  Microsoft Research). Los campos marcados `unknown` no deben asumirse como
+  permisivos: verifícalos en la fuente antes de usarlos.
+- **Estas herramientas son para investigación y educación.** Ningún resultado
+  (segmentación, detección, reporte generado, síntesis) debe usarse para
+  decisiones clínicas sin **revisión humana por personal cualificado**. Los
+  modelos no están validados clínicamente a través de este puente.
+
+## Pruebas
+
+```sh
+pytest tests/ -q
+```
+
+Las pruebas usan mocks (módulo `totalsegmentator` simulado, `subprocess`
+simulado) y, si `numpy`/`nibabel` están instalados, un NIfTI sintético
+mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.

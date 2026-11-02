@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "medimg-kaggle"
+version = "0.1.0"
+description = "Run the original PyTorch/upstream implementations behind MedMLX-cataloged models as Kaggle GPU jobs."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+totalseg = ["TotalSegmentator"]
+mcp = ["mcp>=1.0"]
+dev = ["pytest>=7.0", "numpy", "nibabel"]
+
+[project.scripts]
+medimg-kaggle = "medimg_kaggle.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+medimg_kaggle = []

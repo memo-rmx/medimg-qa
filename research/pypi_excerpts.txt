@@ -1,0 +1,420 @@
+===== biomedparse-mlx 0.1.5 | Segment 3D medical images from text prompts with Microsoft BioMedParse v2 and native MLX | license: Apache-2.0 AND MIT AND BSD-3-Clause
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/biomedparse-mlx/blob/v0.1.5/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/biomedparse-v2-mlx)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [Model weights](https://huggingface.co/MedMLX/biomedparse-v2-mlx) · [MedMLX](https://github.com/MedMLX/medmlx)
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this model. It installs this runtime, downloads its weights on first use, and lets an AI agent describe, check and run `biomed
+   Omitting `weights_path` downloads `MedMLX/biomedparse-v2-mlx` into the shared MedMLX
+   `weights_path`. Standalone checkpoint files and an explicit `tokenizer_path` remain
+   supported. `details.weights_revision` records the downloaded commit, or `null` for a
+   | `image_path` | A volume (`.npy`, upstream `.npz` with `imgs`, `.nii` or `.nii.gz`) or a 2D image (PNG, JPEG, BMP, TIFF or DICOM) |
+   | `weights_path`, `tokenizer_path` | Optional model folder or `.safetensors` file, and tokenizer file |
+   `.npy` and `.npz` volumes must already hold upstream's modality-specific
+   slice with upstream's formulas: six fixed CT Hounsfield windows by site, or a
+   0.5–99.5 percentile window for other modalities. The slicing axis follows upstream's
+   `instances.nii.gz`), using upstream's edge-refined connected-component split. A 2D
+   image follows upstream's `inference_2d.py`: `segmentation.npz` holds per-prompt
+   The released checkpoint is trained for 3D modalities, so 2D accuracy is not
+     --image scan.npy --weights weights/biomedparse-v2.safetensors --tokenizer weights/tokenizer.json \
+   decoder activations, not total memory. Inference needs Apple Silicon with Metal and
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/biomedparse-mlx/blob/v0.1.5/LICENSE). See [third-party notices](https://github.com/MedMLX/biomedparse-mlx/blob/v0.1.5/THIRD_PARTY_NOTICES.md). Model weights retain their publisher terms. BioMedParse we
+===== fdg-pet-ct-mlx 0.2.6 | Generate synthetic FDG PET activity from CT and organ labels with native MLX | license: Apache-2.0
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/fdg-pet-ct-mlx/blob/v0.2.6/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [MedMLX](https://github.com/MedMLX/medmlx)
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this model. It installs this runtime, and lets an AI agent describe, check and run `fdg-pet-ct` for you.
+   No model weights are needed. This is image-space synthesis; it does not simulate projection physics or reconstruction.
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/fdg-pet-ct-mlx/blob/v0.2.6/LICENSE). See [third-party notices](https://github.com/MedMLX/fdg-pet-ct-mlx/blob/v0.2.6/THIRD_PARTY_NOTICES.md).
+===== flexible-unet-mlx 0.2.6 | Segment surgical tools in RGB endoscopy frames with FlexibleUNet and native MLX | license: Apache-2.0
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/flexible-unet-mlx/blob/v0.2.6/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/flexible-unet-effnetb2-mlx)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [Model weights](https://huggingface.co/MedMLX/flexible-unet-effnetb2-mlx) · [MedMLX](https://github.com/MedMLX/medmlx)
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this model. It installs this runtime, downloads its weights on first use, and lets an AI agent describe, check and run `flexib
+   Omitting `weights_path` downloads `MedMLX/flexible-unet-effnetb2-mlx` into the shared
+   your own copy, pass a folder containing `flexibleunet.safetensors` as `weights_path`.
+   The standalone runtime also accepts a checkpoint file. `details.weights_revision`
+   | `weights_path` | Optional `.safetensors` file or a folder containing it |
+   missing or mismatched weights raise `AssetNotReadyError`; inference failures raise
+   postprocessing are the caller's. `FlexibleUNet(weights, mx=mx)` runs on MLX arrays
+   directly. `load_model` checks names, shapes, dtypes and finite values, not checkpoint
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/flexible-unet-mlx/blob/v0.2.6/LICENSE). See [third-party notices](https://github.com/MedMLX/flexible-unet-mlx/blob/v0.2.6/THIRD_PARTY_NOTICES.md). Model weights retain their publisher terms.
+===== flexray-mlx 0.2.6 | Segment anatomical structures in radiographs with FleXray and native MLX | license: Apache-2.0 AND MIT AND BSD-3-Clause
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/flexray-mlx/blob/v0.2.6/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/flexray-mlx)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [Model weights](https://huggingface.co/MedMLX/flexray-mlx) · [MedMLX](https://github.com/MedMLX/medmlx)
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this model. It installs this runtime, downloads its weights on first use, and lets an AI agent describe, check and run `flexra
+   Omitting `weights_path` downloads `MedMLX/flexray-mlx` into the shared MedMLX cache on
+   as `weights_path`. Automatic setup prepares the flagship (`ensemble=False`);
+   `details.weights_revision` records the downloaded commit, or `null` for a folder without
+   | `weights_path` | Optional bundle folder, as above |
+   The [published bundle](https://huggingface.co/MedMLX/flexray-mlx/tree/722d8341570e8b9e1196cf50e57892da84974fcc)
+   [upstream snapshot](https://huggingface.co/VictorButoi/flexray/tree/6b63ddf09cfdff99aea494e3738cf243a4e22cdb)
+   NaN, which the runner rejects. The released weights were trained with percentile
+   converts convolution weights to MLX layout and every tensor to float32, keeping the
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/flexray-mlx/blob/v0.2.6/LICENSE). See [third-party notices](https://github.com/MedMLX/flexray-mlx/blob/v0.2.6/THIRD_PARTY_NOTICES.md). Model weights retain their publisher terms. FleXray weights are no
+===== lesiondiffusion-mlx 0.2.6.post2 | Add synthetic lesions to CT with native MLX, with controls for organ, size, placement and phenotype | license: Apache-2.0 AND MIT AND BSD-3-Clause
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/lesiondiffusion-mlx/blob/v0.2.6.post2/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/lesiondiffusion-mlx)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [Model weights](https://huggingface.co/MedMLX/lesiondiffusion-mlx) · [MedMLX](https://github.com/MedMLX/medmlx)
+   | **Hardware** | Apple Silicon with Metal; **18.74 GB** peak MLX memory for `lesiondiffusion` in source mode on a 160×160×128, 1 mm RAS crop. |
+   The v0.2.5 memory measurement used the AMOS case 0008 crop and 200 diffusion steps with
+   memory excludes host preprocessing and other applications.
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this model. It installs this runtime, downloads its weights on first use, and lets an AI agent describe, check and run `lesion
+   Omitting `weights_path` downloads `MedMLX/lesiondiffusion-mlx` into the shared MedMLX
+   `weights_path`. Conversion receipts are not required. `details.weights_revision` records
+   | `diffusion_steps`, `seed` | Sampling controls; the upstream defaults are 200 and 23 |
+   | `weights_path` | Optional folder containing `model.safetensors` and `tokenizer.json` |
+   `surface`, `adjacent_relationship` and `specific_features` default to the upstream
+   stage timing and weights revision. Invalid inputs raise `InvalidInputError`; missing
+   or mismatched weights raise `AssetNotReadyError`. Synthetic output is not ground truth.
+   which the pinned upstream configuration turns off, and runs FP16 convolution, fused
+   attention and compiled denoisers natively. `"source"` follows the upstream inference
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/lesiondiffusion-mlx/blob/v0.2.6.post2/LICENSE). See [third-party notices](https://github.com/MedMLX/lesiondiffusion-mlx/blob/v0.2.6.post2/THIRD_PARTY_NOTICES.md). Model weights retain their publisher t
+===== lung-nodule-mlx 0.2.6 | Detect lung nodule candidates in 3D chest CT with MONAI RetinaNet and native MLX | license: Apache-2.0 AND BSD-3-Clause
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/lung-nodule-mlx/blob/v0.2.6/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/retinanet-lung-nodule-mlx)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [Model weights](https://huggingface.co/MedMLX/retinanet-lung-nodule-mlx) · [MedMLX](https://github.com/MedMLX/medmlx)
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this model. It installs this runtime, downloads its weights on first use, and lets an AI agent describe, check and run `lung-n
+   Omitting `weights_path` downloads `MedMLX/retinanet-lung-nodule-mlx` into the shared
+   your own copy, pass a folder containing `network.safetensors` as `weights_path`.
+   `details.weights_revision` records the downloaded commit, or `null` for a folder without
+   | `weights_path` | Optional folder containing `network.safetensors`, or the file itself |
+   count, shapes, prepared affine, MLX device and memory use. Invalid inputs raise
+   `InvalidInputError`; missing or mismatched weights raise `AssetNotReadyError`.
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/lung-nodule-mlx/blob/v0.2.6/LICENSE). See [third-party notices](https://github.com/MedMLX/lung-nodule-mlx/blob/v0.2.6/THIRD_PARTY_NOTICES.md). Model weights retain their publisher terms.
+===== medsam2-mlx 0.2.8 | Segment lesions or organs from a box, point or mask prompt, then track them through a volume with MedSAM2 | license: Apache-2.0
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/medsam2-mlx/blob/v0.2.8/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/medsam2-ct-lesion-mlx)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [Model weights](https://huggingface.co/MedMLX/medsam2-ct-lesion-mlx) · [MedMLX](https://github.com/MedMLX/medmlx)
+   <img src="https://raw.githubusercontent.com/MedMLX/medsam2-mlx/v0.2.8/docs/showcase.png" alt="MedSAM2 masks propagated through a scan from one slice prompt" width="100%">
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this model. It installs this runtime, downloads its weights on first use, and lets an AI agent describe, check and run `medsam
+   Omitting `weights_path` downloads `MedMLX/medsam2-ct-lesion-mlx` into the shared MedMLX
+   copy, pass a folder containing `MedSAM2_CTLesion.safetensors` as `weights_path`.
+   Standalone checkpoint-file paths are still accepted. The published [weight
+   repository](https://huggingface.co/MedMLX/medsam2-mlx) also contains the other four
+   MedSAM2 checkpoints. `details.weights_revision` records the downloaded commit, or `null`
+   | `weights_path` | Optional folder containing `MedSAM2_CTLesion.safetensors`, or a `.safetensors` file |
+   | `apply_postprocessing` | `True` by default: upstream stability fallback, binarized click memory and hole filling |
+   reverse pass, as the upstream CT examples do.
+   the upstream RECIST script: `imgs` in `[0, 256)` is rounded and clipped to uint8,
+   never min-max scaled, with an optional `spacing`. A frame folder follows the upstream
+   upstream. Neither has a NIfTI grid, so `hu_window` and `mask_path` are rejected for
+   `InvalidInputError`; missing or mismatched weights raise `AssetNotReadyError`;
+   config = MedSAM2RuntimeConfig(checkpoint=Path("MedSAM2_CTLesion.safetensors"))
+   The predictor follows upstream `SAM2VideoPredictorNPZ`: box, point and mask prompts,
+   Weights must hold the 471 FP32 tensors of `sam2.1_hiera_t512`, which all five released
+   MedSAM2 checkpoints share. Inference needs Apple Silicon with Metal and has no CPU
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/medsam2-mlx/blob/v0.2.8/LICENSE). See [third-party notices](https://github.com/MedMLX/medsam2-mlx/blob/v0.2.8/THIRD_PARTY_NOTICES.md). Model weights retain their publisher terms; see the [model card](h
+===== mlx-generate-ctmr 0.5.2.post2 | Generate synthetic 3D CT and MRI on Apple Silicon with NVIDIA NV-Generate and native MLX | license: Apache-2.0
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/mlx-generate-ctmr/blob/v0.5.2.post2/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/mlx-generate-ctmr)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [Model weights](https://huggingface.co/MedMLX/mlx-generate-ctmr) · [MedMLX](https://github.com/MedMLX/medmlx)
+   | **Hardware** | Apple Silicon with Metal. Peak MLX memory: **27.9 GiB** for `mlx-generate-ctmr-ct` (256³, from-mask, ControlNet + four-window decode); **23.8 GiB** for `mlx-generate-ctmr-mr-brain` (256×256×128, guided batch 2). No recorded
+   The v0.5.1 memory measurements used MLX 0.32.4 and `MLX_ENABLE_TF32=0`: default `fast` arithmetic with FP32 accumulation and
+   weights, seed 0 and 30 steps. Peaks include VAE decoding and exclude weight
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this package. It installs this runtime, downloads its weights on first use, and lets an AI agent describe, check and run `mlx-
+   Omitting `weights_path` downloads the selected configuration from
+   configuration folder, as shown below as `weights_path`. The CT selection also includes
+   the mask network. `details.weights_revision` records the downloaded commit, or `null`
+   ### Local weights
+   `weights_path`. No checkpoint conversion is needed:
+   from huggingface_hub import snapshot_download
+   weights_root = Path(snapshot_download(
+       local_dir="ctmr-weights",
+       weights_path=weights_root / "mr-brain",
+   The [model repository](https://huggingface.co/MedMLX/mlx-generate-ctmr/tree/63018cdac46394b3c12619bc9fd1cbe096c23b20) has one folder per use:
+   | `ct/` | `weights_path` for CT |
+   | `mask/` | `mask_weights_path` for learned paired CT |
+   | `mr/` | `weights_path` for general MR, under NVIDIA's noncommercial terms |
+   | `mr-brain/` | `weights_path` for MR-Brain |
+   CT, `controlnet.` prefixes. A local `weights_path` folder may also contain `mask/`.
+   `modality` is a contrast name from the upstream mapping or its index; the default
+   diagonal RAS affine from `spacing_mm`. As upstream, decoded values are multiplied
+     one controlled tumor). It needs the `mask/` weights,
+     `nvidia/NV-Generate-CT` (`anatomy_size_conditions_path`), found in the weights
+     database row the upstream code selects; request every tumor slot to control it.
+     the upstream augmentation routes.
+   | `attention_scratch_bytes` | Optional byte budget for attention score matrices; not a total memory limit |
+   seeds, label table, shapes, decode settings, timings, peak MLX memory and source and
+   weight pins. Invalid inputs raise `InvalidInputError`, missing or mismatched weights
+   caller-supplied weights and `mx`, and tensors use NCDHW.
+   from mlx_generate_ctmr import arithmetic_mode, attention_memory_budget
+   from mlx_generate_ctmr.weights import load_network
+   with arithmetic_mode("source"), attention_memory_budget(512 * 1024**2):
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/mlx-generate-ctmr/blob/v0.5.2.post2/LICENSE). See [third-party notices](https://github.com/MedMLX/mlx-generate-ctmr/blob/v0.5.2.post2/THIRD_PARTY_NOTICES.md). Model weights retain their publisher terms
+===== mlx-reason-ct 0.3.6 | Generate reports and ask questions about 3D chest and abdomen CT, locally on Apple Silicon | license: Apache-2.0 AND MIT AND BSD-3-Clause AND LicenseRef-OpenMDW-1.1
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/mlx-reason-ct/blob/v0.3.6/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/MLX-Reason-CT)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [Model weights](https://huggingface.co/MedMLX/MLX-Reason-CT) · [MedMLX](https://github.com/MedMLX/medmlx)
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this model. It installs this runtime, downloads its weights on first use, and lets an AI agent describe, check and run `mlx-re
+   Omitting `weights_path` downloads `MedMLX/MLX-Reason-CT` into the shared MedMLX cache on
+   `weights_path`. No conversion manifest or source-identity sidecar is required.
+   `details.weights_revision` records the downloaded commit, or `null` for a folder without
+   The FP32 weights occupy 17.4 GB. Peak MLX memory is about 22.7 GB; allow more for
+   retry. Invalid inputs raise `InvalidInputError`, missing or mismatched weights
+   | `precision` | Weights and arithmetic |
+   | `float32` (default) | FP32 weights, activations and caches |
+   | `bfloat16` | Source BF16 weights, casts and cache boundaries |
+   | `bfloat16_fp32` | BF16 weights with FP32 accumulation and decoding |
+   The published bundle expands NVIDIA's BF16 weights to FP32 without retraining.
+   conversations; the checkpoint's template renders them and the CT is sent once.
+   ## License
+   Port contributions: [Apache-2.0](https://github.com/MedMLX/mlx-reason-ct/blob/v0.3.6/LICENSE). NVIDIA model materials and weights: OpenMDW-1.1. See [third-party notices](https://github.com/MedMLX/mlx-reason-ct/blob/v0.3.6/THIRD_PARTY_NOTICE
+===== mlx-segment-ct 0.3.5 | Segment CT anatomy automatically or with anatomy names and clicks, using NVIDIA VISTA-3D in native MLX | license: Apache-2.0 AND BSD-3-Clause
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/mlx-segment-ct/blob/v0.3.5/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/vista3d-ct-mlx)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [CT weights](https://huggingface.co/MedMLX/vista3d-ct-mlx) · [CTMR weights](https://huggingface.co/MedMLX/vista3d-ctmr-mlx) · [MedMLX](https://github.com/MedMLX/medmlx)
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this package. It installs this runtime, downloads its weights on first use, and lets an AI agent describe, check and run `mlx-
+   Omitting `weights_path` downloads `MedMLX/vista3d-ct-mlx` into the shared MedMLX cache
+   `weights_path`. `details.weights_revision` records the downloaded commit, or `null` for
+   internally. The advanced `run(checkpoint="NV-Segment-CTMR", ...)`
+   CT weights for CTMR.
+   The published [NV-Segment-CTMR weights](https://huggingface.co/MedMLX/vista3d-ctmr-mlx)
+   point segmentation with that checkpoint.
+   | `weights_path` | Optional folder with `automatic.safetensors`, plus `correction.safetensors` for points |
+   | `segment_all` | Every class of the checkpoint; also the default without prompts |
+   | `checkpoint` | `"NV-Segment-CT"` (default) or `"NV-Segment-CTMR"`, matching the weights |
+   timings, source revision and restoration. Invalid requests, missing weights and
+   weights = Path("weights")
+   point_weights = {
+       **mx.load(str(weights / "automatic.safetensors")),
+       **mx.load(str(weights / "correction.safetensors")),
+   point = PointModel(point_weights, mx=mx)
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/mlx-segment-ct/blob/v0.3.5/LICENSE). See [third-party notices](https://github.com/MedMLX/mlx-segment-ct/blob/v0.3.5/THIRD_PARTY_NOTICES.md). Model weights retain their publisher terms.
+===== mlxradiomics 0.1.0.dev9 | Extract radiomics features and voxel maps on the Apple Silicon GPU with native MLX | license: Apache-2.0 AND MIT AND BSD-3-Clause
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/mlx-radiomics/blob/v0.1.0.dev9/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [MedMLX](https://github.com/MedMLX/medmlx)
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this model. It installs this runtime, and lets an AI agent describe, check and run `mlxradiomics` for you.
+   weights are required.
+   from a scratch estimate; it is not a memory cap.
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/mlx-radiomics/blob/v0.1.0.dev9/LICENSE). See [third-party notices](https://github.com/MedMLX/mlx-radiomics/blob/v0.1.0.dev9/THIRD_PARTY_NOTICES.md).
+===== nnunet-mlx 0.6.4 | Run pretrained nnU-Net v2 models locally on Apple Silicon with native MLX | license: Apache-2.0 AND MIT
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/nnunet-mlx/blob/v0.6.4/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/nnunet-liver-mlx)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [Liver model weights](https://huggingface.co/MedMLX/nnunet-liver-mlx) · [Upstream](https://github.com/MIC-DKFZ/nnUNet) · [MedMLX](https://github.com/MedMLX/medmlx)
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this package. It installs this runtime, downloads published weights on first use (MRSegmentator needs a local `weights_path`),
+   Omitting `weights_path` downloads `MedMLX/nnunet-liver-mlx` into the shared MedMLX cache
+   pass a published bundle folder as `weights_path`. `details.weights_revision` records the
+   | MedMLX model | Python runner | Inputs | Weights |
+   | `nnunet-liver` | `nnunet_mlx.medmlx.liver(image_path=...)` | CT | [MedMLX/nnunet-liver-mlx](https://huggingface.co/MedMLX/nnunet-liver-mlx) |
+   | `nnunet-autopet` | `nnunet_mlx.medmlx.autopet(image_paths=[ct, pet])` | Co-registered CT and SUV PET, in that order | [MedMLX/nnunet-autopet-mlx](https://huggingface.co/MedMLX/nnunet-autopet-mlx) |
+   | `nnunet-pancreas` | `nnunet_mlx.named_models.pancreas(image_path=...)` | CT | [MedMLX/nnunet-pancreas-mlx](https://huggingface.co/MedMLX/nnunet-pancreas-mlx) |
+   | `nnunet-brats2021` | `nnunet_mlx.named_models.brats(t1_path=..., t1ce_path=..., t2_path=..., flair_path=...)` | Four co-registered MRI | [MedMLX/nnunet-brats-mlx](https://huggingface.co/MedMLX/nnunet-brats-mlx), fold 0 only |
+   | `mrsegmentator` | `nnunet_mlx.named_models.mrsegmentator(image_path=..., weights_path=...)` | MRI | Local `weights_path` only |
+   All runners take `output_dir`, `weights_path` and `overwrite`. The liver and AutoPET
+       └── checkpoint_final/
+           └── weights.safetensors
+   | `weights_path` | required | Model folder root |
+   | `checkpoint_name` | `checkpoint_final` | Checkpoint directory in each fold |
+   | `use_mirroring` | `True` | Use the checkpoint's mirroring test-time augmentation |
+   `label_map`), the selected options, checkpoint signatures and timings. The runner does
+   Errors are [medmlx-core](https://github.com/MedMLX/medmlx/tree/main/packages/core) types,
+   Published MLX bundles already contain the converted weights. The model cards
+   with the checkpoint is ensembled; `--fold all` selects `fold_all`. `--previous-stage`
+   checkpoints and inputs fail with an error. `dataset.json` must define `channel_names`.
+   fractional, padded and Unicode values are rejected even where upstream's `int()` accepts
+   checkpoint's trainer, configuration and plans against the selected profile. Profiles
+   ✓ marks profiles whose model inference has been compared with the upstream reference on
+   `v2.0.0-weights` plans use older architecture fields; for this profile's identities the
+   architecture is reconstructed in memory with the pinned nnU-Net defaults, and the plans
+   Inference loads safetensors weights, never PyTorch `.pth` checkpoints. nnU-Net's `.pkl`
+   the one supported upstream postprocessing function. These checks cover structure, not
+   [MedMLX private reporting form](https://github.com/MedMLX/medmlx/security/advisories/new),
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/nnunet-mlx/blob/v0.6.4/LICENSE). See [third-party notices](https://github.com/MedMLX/nnunet-mlx/blob/v0.6.4/THIRD_PARTY_NOTICES.md). Model weights retain their publisher terms.
+===== radimagenet-mlx 0.3.3 | Extract radiology-image features with native MLX RadImageNet encoders | license: Apache-2.0 AND MIT
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/radimagenet-mlx/blob/v0.3.3/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/radimagenet-mlx)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [Model weights](https://huggingface.co/MedMLX/radimagenet-mlx) · [MedMLX](https://github.com/MedMLX/medmlx)
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this package. It installs this runtime, downloads its weights on first use, and lets an AI agent describe, check and run `radi
+   Omitting `weights_path` downloads only the selected backbone from
+   or `RadImageNet-IRV2_notop.safetensors`) as `weights_path`. `details.weights_revision`
+   | `weights_path` | Optional folder containing the backbone's `.safetensors` file |
+   and `conv_7b_ac`. The published checkpoints declare 224×224 inputs, so ResNet50 and
+   DenseNet121 give 7×7 maps and the Inception families 5×5. A checkpoint with a
+   Images are prepared as in the upstream RadImageNet example: RGB, nearest-neighbour
+   resize to the checkpoint's input size, Caffe-style BGR mean subtraction, then
+   unreadable images raise `InvalidInputError`; missing or mismatched weights raise
+   ### Local weights
+   Download one of the [native weights](https://huggingface.co/MedMLX/radimagenet-mlx) and pass the file:
+   from huggingface_hub import hf_hub_download
+   weights = hf_hub_download(
+       weights_path=weights,
+   The safetensors file must contain float32 MLX-layout weights and declarative
+   classification heads. Classifier predictions require a checkpoint that includes a classifier.
+   `RadImageNetMlx(checkpoint_file)` detects the architecture; the family classes also
+   classifier predictions in one pass, and `predict` refuses checkpoints without a
+   values. Checkpoints without a fixed input size default to 224×224 for ResNet50 and
+   runs Keras or serialized Python, and it does not authenticate where a checkpoint came
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/radimagenet-mlx/blob/v0.3.3/LICENSE). See [third-party notices](https://github.com/MedMLX/radimagenet-mlx/blob/v0.3.3/THIRD_PARTY_NOTICES.md). Model weights retain their publisher terms.
+===== sam3-mlx 0.2.4 | Segment objects in images from text, box or point prompts with Meta's SAM 3 | license: LicenseRef-SAM AND MIT
+   Native MLX port of [SAM 3](https://github.com/facebookresearch/sam3) for Apple Silicon.
+   [![License](https://img.shields.io/badge/License-SAM-lightgrey)](https://github.com/MedMLX/sam3-mlx/blob/v0.2.4/LICENSE)
+   [Weights](https://huggingface.co/mlx-community/sam3-image) · [Upstream](https://github.com/facebookresearch/sam3) · [MedMLX](https://medmlx.org)
+   | **Weights** | [mlx-community/sam3-image](https://huggingface.co/mlx-community/sam3-image), 3.4 GB, SAM License; downloads on first use |
+   | **Hardware** | macOS 14 or later on Apple Silicon; about 12 GB peak memory at the default 1008-pixel resolution |
+   the 3.4 GB weights.
+   | `run` | Segment one image, or one frame of an image folder or video | `image_path` or `video_path`, `output_dir`, `text_prompt`, `box_prompt`, `point_prompt`, `confidence_threshold`, `resolution`, `frame_index`, `weights_path` (optional) 
+   To keep arrays in memory instead of writing files, use the model directly:
+   the backbone and detector projections in BF16 from the FP32 weights;
+   ### Weights
+   Weights download on first use to `~/.cache/medmlx/sam3` (set
+   hf download mlx-community/sam3-image model.safetensors --revision b72a14d8127e17e6f2a3d2e075bbbf4307ba146e --local-dir sam3-weights
+   `weights_path`. Only these converted MLX weights load; Meta's PyTorch `.pt`
+   checkpoints do not. Weight terms: the
+   [SAM License](https://github.com/MedMLX/sam3-mlx/blob/v0.2.4/LICENSE): royalty-free,
+   checkpoints on Hugging Face require an access request; this converted copy does
+     upstream's input size.
+   ## License
+   Code: [SAM License](https://github.com/MedMLX/sam3-mlx/blob/v0.2.4/LICENSE), with
+   MIT-licensed tokenizer code from OpenAI CLIP and open_clip.
+   Weights: SAM License. See [third-party notices](https://github.com/MedMLX/sam3-mlx/blob/v0.2.4/THIRD_PARTY_NOTICES.md).
+===== segresnet-mlx 0.3.3 | Segment brain tumors, renal structures and whole-body CT anatomy with MONAI SegResNet models in native MLX | license: Apache-2.0
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/segresnet-mlx/blob/v0.3.3/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/segresnet-brats-mlx)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [BraTS weights](https://huggingface.co/MedMLX/segresnet-brats-mlx) · [Renal weights](https://huggingface.co/MedMLX/segresnet-renal-cect-mlx) · [MedMLX](https://github.com/MedMLX/medmlx)
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this package. It installs this runtime, downloads its weights on first use, and lets an AI agent describe, check and run `segr
+   Omitting `weights_path` downloads `MedMLX/segresnet-brats-mlx` or
+   for renal CECT as `weights_path`. `details.weights_revision` records the downloaded
+   The standalone `run(bundle=..., weights_path=...)` interface remains available for
+   explicit local checkpoints, including the whole-body CT variants. Published native
+   weights are also available for [renal CECT](https://huggingface.co/MedMLX/segresnet-renal-cect-mlx)
+   and [whole-body CT](https://huggingface.co/MedMLX/segresnet-wholebody-mlx).
+   | `weights_path` | Optional `.safetensors` file or a folder containing it |
+   window settings, MLX device, peak memory and elapsed time. Invalid inputs raise
+   `InvalidInputError`; missing or mismatched weights raise `AssetNotReadyError`;
+   `run` takes `bundle` and a `.safetensors` file as `weights_path`: `brats_mri_segmentation`,
+   logits in temporary mapped files instead of a full in-memory class volume. The files
+   directory. The final label volume stays in memory.
+   `required_shapes(spec)`, not checkpoint identity. `WindowTelemetry` and
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/segresnet-mlx/blob/v0.3.3/LICENSE). See [third-party notices](https://github.com/MedMLX/segresnet-mlx/blob/v0.3.3/THIRD_PARTY_NOTICES.md). Model weights retain their publisher terms.
+===== swin-unetr-mlx 0.2.6 | Segment 13 abdominal organs in CT with MONAI SwinUNETR and native MLX | license: Apache-2.0
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/swin-unetr-mlx/blob/v0.2.6/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/swin-unetr-mlx)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [Model weights](https://huggingface.co/MedMLX/swin-unetr-mlx) · [MedMLX](https://github.com/MedMLX/medmlx)
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this model. It installs this runtime, downloads its weights on first use, and lets an AI agent describe, check and run `swin-u
+   Omitting `weights_path` downloads `MedMLX/swin-unetr-mlx` into the shared MedMLX cache
+   pass a folder containing `swinunetr.safetensors` as `weights_path`. Standalone
+   checkpoint-file paths are still accepted. `details.weights_revision` records the
+   | `weights_path` | Optional `.safetensors` file or a folder containing it |
+   stitching. `SwinUNETR(weights, mx=mx)` runs on MLX arrays directly. Both default to
+   names, shapes, dtypes, finite values and position-index ranges, not checkpoint
+   [BTCV label map](https://github.com/MedMLX/swin-unetr-mlx/blob/v0.2.6/src/swin_unetr_mlx/specification.json):
+   present, shapes, sliding-window settings, MLX device, peak memory and timings.
+   Invalid inputs raise `InvalidInputError`; missing or mismatched weights raise
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/swin-unetr-mlx/blob/v0.2.6/LICENSE). See [third-party notices](https://github.com/MedMLX/swin-unetr-mlx/blob/v0.2.6/THIRD_PARTY_NOTICES.md). Model weights retain their publisher terms.
+===== synthseg-mlx 0.3.4 | Segment brain MRI or CT with SynthSeg in native MLX | license: Apache-2.0
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/synthseg-mlx/blob/v0.3.4/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/synthseg-mlx)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [Model weights](https://huggingface.co/MedMLX/synthseg-mlx) · [MedMLX](https://github.com/MedMLX/medmlx)
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this model. It installs this runtime, downloads its weights on first use, and lets an AI agent describe, check and run `synths
+   Omitting `weights_path` downloads `MedMLX/synthseg-mlx` into the shared MedMLX cache on
+   `synthseg_qc_2.0.safetensors` as `weights_path`. `details.weights_revision` records the
+   | `weights_path` | Optional folder of native safetensors files (see below) |
+   | `crop` | `None` by default; one or three sizes in voxels (RAS order, rounded up to multiples of 32) bounding the processed patch, as upstream `--crop`. It also replaces the 128-voxel minimum padding |
+   | `save_posteriors` | `False` by default; `True` also writes `posteriors.nii.gz`, as upstream `--post` |
+   Upstream turns parcellation off by default; this runner turns it on. The
+   with or without `parc`, unlike upstream's QC without `--parc`.
+   effective variant flags, MLX version and device, stage timings and peak memory.
+   incompatible checkpoints raise `AssetNotReadyError`.
+   ### Local weights
+   Download the converted [SynthSeg weights](https://huggingface.co/MedMLX/synthseg-mlx)
+   from huggingface_hub import snapshot_download
+   weights = snapshot_download(
+   result = run(image_path="brain.nii.gz", weights_path=weights, output_dir="out")
+   (`image_resolution`) without recasting; `models_dir` is the weights folder as a `Path`.
+       models_dir / variant.segmentation_checkpoint, labels_segmentation,
+   `preprocess` keeps upstream resampling, RAS alignment, cropping, CT clipping,
+   spatial sizes are divisible by 16. `postprocess` keeps the upstream parameter names
+   and, like upstream, modifies its parcellation input. Inference needs Apple Silicon
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/synthseg-mlx/blob/v0.3.4/LICENSE). See [third-party notices](https://github.com/MedMLX/synthseg-mlx/blob/v0.3.4/THIRD_PARTY_NOTICES.md). Model weights retain their publisher terms.
+===== totalsegmentator-mlx 0.1.6 | Segment 117 CT structures with TotalSegmentator v2 in native MLX | license: Apache-2.0
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.1.6/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/totalsegmentator-mlx)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [Model weights](https://huggingface.co/MedMLX/totalsegmentator-mlx) · [MedMLX](https://github.com/MedMLX/medmlx)
+   Standard mode (1.5 mm): 3D surfaces from [autoPET-III](https://huggingface.co/datasets/YongchengYAO/autoPET-III-Lite) and axial CT from [AMOS22](https://zenodo.org/records/7262581). Surfaces and contours are smoothed for display.
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this model. It installs this runtime, downloads its weights on first use, and lets an AI agent describe, check and run `totals
+   Omitting `weights_path` downloads `MedMLX/totalsegmentator-mlx` into the shared MedMLX
+   your own copy, pass the downloaded bundle folder as `weights_path`.
+   `details.weights_revision` records the downloaded commit, or `null` for a folder without
+   | `weights_path` | Optional root of the model folders below |
+   | `mode` | `standard` (default, five 1.5 mm parts), `fast` (3 mm model, upstream `--fast`) or `coarse` (6 mm model, upstream `--fastest`) |
+   grid, with the upstream label table as a header extension. `run` returns
+   `{"outputs": {"mask": path}, "details": {...}}`, with the weights revision, mode,
+   or mismatched weights raise `AssetNotReadyError`.
+   A local `weights_path` holds one folder per dataset, each with `plans.json`,
+   `dataset.json` and `fold_0/checkpoint_final/` containing `state.json` and
+   `weights.safetensors`. Only the folders the chosen options use are required, and a
+   Download the [safetensors model bundle](https://huggingface.co/MedMLX/totalsegmentator-mlx),
+   from huggingface_hub import snapshot_download
+   or `ribs`), `--force-split` uses upstream's three overlapping slabs, and
+   `output_path`. It never downloads weights.
+   Only the upstream `total` CT task is included: Dataset291–295, 297 and 298 with 117
+   without mirroring. DICOM input, DICOM-SEG and RT-STRUCT output, other upstream tasks
+   (including `total_mr` and licensed tasks), per-class output files, statistics,
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.1.6/LICENSE). See [third-party notices](https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.1.6/THIRD_PARTY_NOTICES.md). Model weights retain their publisher terms.
+===== unest-mlx 0.2.7 | Segment kidney cortex, medulla and collecting system in contrast-enhanced CT with UNesT and native MLX | license: Apache-2.0 AND BSD-3-Clause
+   [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/unest-mlx/blob/v0.2.7/LICENSE)
+   [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
+   [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/unest-renal-ct-mlx)
+   [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+   [Model weights](https://huggingface.co/MedMLX/unest-renal-ct-mlx) · [MedMLX](https://github.com/MedMLX/medmlx)
+   The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) is the lowest-friction way to use this model. It installs this runtime, downloads its weights on first use, and lets an AI agent describe, check and run `unest`
+   Omitting `weights_path` downloads `MedMLX/unest-renal-ct-mlx` into the shared MedMLX
+   pass a folder containing `unest.safetensors` as `weights_path`. Standalone
+   checkpoint-file paths are still accepted. `details.weights_revision` records the
+   | `weights_path` | Optional `.safetensors` file or a folder containing it |
+   raise `InvalidInputError`; missing or mismatched weights raise `AssetNotReadyError`
+   from unest_mlx import UNesT, UNesTPredictor, validate_weights
+   weights = validate_weights(payload)  # flat mapping of float32 NumPy arrays
+   network = UNesT({key: mx.array(value) for key, value in weights.items()}, mx=mx)
+   `UNesTPredictor` uses the upstream 96³ windows with overlap 0.5 and constant
+   ## License
+   [Apache-2.0](https://github.com/MedMLX/unest-mlx/blob/v0.2.7/LICENSE). See [third-party notices](https://github.com/MedMLX/unest-mlx/blob/v0.2.7/THIRD_PARTY_NOTICES.md). Model weights retain their publisher terms.
