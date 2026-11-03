@@ -109,8 +109,8 @@ def license_gate() -> str | None:
 
             module = get_module(MODULE_ID)
             if license_gate_mode(module) == "on_use":
-                # e.g. RX P2: whether a catalog model runs depends on each case
-                # (manual/sidecar landmarks need none), so the module applies the
+                # Whether a catalog model runs depends on each case (e.g.
+                # manual/sidecar inputs need none), so the module applies the
                 # same gate per case at the point of use; a refused case is
                 # recorded as status "blocked_by_license".
                 return None

@@ -157,10 +157,10 @@ def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str,
     from .qa.license_audit import ensure_module_allowed
 
     #
-    # Modules declaring ``license_gate: on_use`` in models/modules.yaml (RX P2)
-    # apply the SAME gate (license_audit.ensure_model_allowed) themselves, only
-    # to the model actually used for inference (no inference -> no check, e.g.
-    # manual/sidecar landmarks or an injected model): the options are then
+    # Modules declaring ``license_gate: on_use`` in models/modules.yaml apply
+    # the SAME gate (license_audit.ensure_model_allowed) themselves, only to
+    # the model actually used for inference (no inference -> no check, e.g.
+    # manual/sidecar inputs or an injected model): the options are then
     # forwarded to the module instead of being consumed here.
     license_opts = {k: opts.pop(k) for k in LICENSE_OPT_KEYS if k in opts}
     if license_gate_mode(entry) == "on_use":
