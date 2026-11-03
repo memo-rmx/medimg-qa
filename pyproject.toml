@@ -26,3 +26,4 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 medimg_kaggle = []
+medimg_qa = ["dictation/*.yaml"]

@@ -40,3 +40,32 @@ models:
       No vetted open candidate identified with enough confidence to name
       here; several published research pipelines exist but none selected.
       Candidate for the eco_thyroid_tirads QA module.
+
+  # --- Candidato agregado 2026-11-03 (modo pruebas) ---
+  # license_sources / license_verified / default_enabled: ver nota en tc.yaml.
+  # Por decisión del responsable, entrada para PRUEBAS: default_enabled: true y
+  # sin flag non_commercial; la licencia es solo nota informativa y DEBE
+  # revisarse antes de producción.
+
+  - id: echoprime
+    medmlx_package: null
+    name: "EchoPrime (modelo fundacional visión-lenguaje de ecocardiografía)"
+    modality: ECO (ecocardiograma transtorácico, video multivista)
+    task: interpretación de estudio completo (embeddings de video, clasificación de vista, generación de informe)
+    upstream_repo: https://github.com/echonet/EchoPrime
+    weights_source: "GitHub releases v1.0.0 de echonet/EchoPrime (model_data.zip, candidate_embeddings_p1.pt, candidate_embeddings_p2.pt)"
+    license_code: "Academic Software License (Cedars-Sinai Medical Center): solo investigación académica o sin fines de lucro; uso comercial vía CSTechTransfer@cshs.org"
+    license_weights: "mismos términos (los pesos se distribuyen en las releases del repositorio)"
+    license_sources:
+      - https://github.com/echonet/EchoPrime/blob/main/LICENSE
+    license_verified: "2026-11-03"
+    license_flags: [custom]
+    default_enabled: true
+    approx_vram_gb: unknown
+    pip_install: "git clone https://github.com/echonet/EchoPrime.git && pip install -r requirements.txt"
+    notes: >
+      Evidencia: LICENSE (commit 6d9c1ee) dice "Academic or nonprofit researchers
+      are permitted to use this Software ... solely for educational or academic
+      research purposes" y "Commercial entities or for commercial use ... please
+      contact CSTechTransfer@cshs.org". En producción correspondería
+      non_commercial y default_enabled: false; aquí habilitado solo para pruebas.

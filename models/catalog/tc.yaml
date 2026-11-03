@@ -319,3 +319,120 @@ models:
       al., Ann Intern Med 2013;158:588-595 (<=110 HU osteoporosis likely,
       <=160 HU low BMD possible). Screening aid only, not a DXA substitute;
       learned BMD regressors were not adopted (no vetted permissive upstream).
+
+  # --- Candidatos agregados 2026-11-03 (modo pruebas) ---
+  # Campos extra: license_sources (lista de URL donde se leyeron los términos),
+  # license_verified (fecha AAAA-MM-DD de la lectura, o null si no se pudo leer),
+  # default_enabled. Por decisión del responsable, estas entradas son para
+  # PRUEBAS: default_enabled: true y sin flags gated/non_commercial. La licencia
+  # es solo nota informativa y DEBE revisarse antes de producción.
+
+  - id: merlin
+    medmlx_package: null
+    name: "Merlin (modelo fundacional visión-lenguaje de TC de abdomen, Stanford)"
+    modality: TC (abdomen)
+    task: extracción de features 3D, clasificación zero-shot de hallazgos y generación de informe
+    upstream_repo: https://github.com/StanfordMIMI/Merlin
+    weights_source: huggingface.co/stanfordmimi/Merlin (descargados por el paquete merlin-vlm)
+    license_code: MIT
+    license_weights: "MIT según el pedido (tarjeta HF stanfordmimi/Merlin); NO verificada en HF porque huggingface.co no era accesible desde la sesión"
+    license_sources:
+      - https://github.com/StanfordMIMI/Merlin/blob/main/LICENSE
+      - https://huggingface.co/stanfordmimi/Merlin
+    license_verified: "2026-11-03"
+    license_flags: [none]
+    default_enabled: true
+    approx_vram_gb: unknown
+    pip_install: pip install merlin-vlm
+    notes: >
+      Evidencia: LICENSE de GitHub (commit e1552df) es "MIT License, Copyright
+      (c) 2025 Stanford MIMI Lab". La licencia de los pesos en la tarjeta de HF
+      no se pudo leer; confirmarla antes de producción.
+
+  - id: ct_fm
+    medmlx_package: null
+    name: "CT-FM (modelo fundacional de TC, extractor de features)"
+    modality: TC (cuerpo entero)
+    task: extracción de features 3D; requiere una capa/cabeza de tarea encima (segmentación, clasificación, recuperación)
+    upstream_repo: https://github.com/project-lighter/CT-FM
+    weights_source: huggingface.co/project-lighter/ct_fm_feature_extractor
+    license_code: "MIT (repositorio GitHub project-lighter/CT-FM)"
+    license_weights: "Apache-2.0 según el pedido (tarjeta HF); NO verificada: huggingface.co no era accesible desde la sesión"
+    license_sources:
+      - https://github.com/project-lighter/CT-FM/blob/main/LICENSE
+      - https://huggingface.co/project-lighter/ct_fm_feature_extractor
+    license_verified: "2026-11-03"
+    license_flags: [none]
+    default_enabled: true
+    approx_vram_gb: unknown
+    pip_install: pip install lighter_zoo
+    notes: >
+      Evidencia: LICENSE de GitHub (commit f58c89a) es "MIT License, Copyright
+      (c) 2022 Ibrahim Hadzic" (el pedido decía Apache-2.0: esa cifra queda
+      atribuida a los pesos de HF, pendiente de confirmar). Solo da embeddings:
+      hay que entrenar o cargar una cabeza de tarea propia. pip_install según el
+      README de la tarjeta HF (no verificado).
+
+  - id: sybil
+    medmlx_package: null
+    name: "Sybil (riesgo de cáncer de pulmón a 1-6 años desde una TC de baja dosis)"
+    modality: TC (tórax, baja dosis / cribado)
+    task: predicción de riesgo (probabilidad de cáncer de pulmón a 1-6 años) con mapas de atención
+    upstream_repo: https://github.com/reginabarzilaygroup/Sybil
+    weights_source: "GitHub releases de reginabarzilaygroup/Sybil (descarga automática del paquete) y Google Drive enlazado en el README"
+    license_code: MIT
+    license_weights: "MIT (mismo repositorio; los pesos se publican en sus releases)"
+    license_sources:
+      - https://github.com/reginabarzilaygroup/Sybil/blob/main/LICENSE.txt
+    license_verified: "2026-11-03"
+    license_flags: [none]
+    default_enabled: true
+    approx_vram_gb: unknown
+    pip_install: "pip install sybil  # nombre de paquete según setup.cfg (name = sybil, v1.4.0)"
+    notes: >
+      Evidencia: LICENSE.txt (commit d9fc81b) es "MIT License, Copyright (c)
+      2022 Peter Mikhael & Jeremy Wohlwend"; el README tiene badge License: MIT.
+      Validado para TC de cribado de baja dosis; no extrapolar a otros protocolos.
+
+  - id: nndetection
+    medmlx_package: null
+    name: "nnDetection (detección 3D auto-configurable de lesiones)"
+    modality: TC / RM
+    task: detección 3D (cajas delimitadoras de lesiones), auto-configurable por dataset
+    upstream_repo: https://github.com/MIC-DKFZ/nnDetection
+    weights_source: "sin modelos preentrenados publicados (README: 'Pretrained models - Coming Soon'); hay que entrenar por tarea"
+    license_code: "Apache-2.0 (principal); el repositorio declara múltiples licencias por archivo (también BSD-2-Clause-Views y BSD-3-Clause)"
+    license_weights: none (no hay pesos publicados)
+    license_sources:
+      - https://github.com/MIC-DKFZ/nnDetection/blob/main/LICENSES/LICENSE
+      - https://github.com/MIC-DKFZ/nnDetection/blob/main/LICENSES/README.md
+    license_verified: "2026-11-03"
+    license_flags: [none]
+    default_enabled: true
+    approx_vram_gb: unknown
+    pip_install: "git clone https://github.com/MIC-DKFZ/nnDetection.git && pip install -e .  # compila extensiones CUDA"
+    notes: >
+      Evidencia: no hay LICENSE en la raíz; LICENSES/LICENSE (commit 97a58f3) es
+      Apache License 2.0 y LICENSES/README.md dice "This work is licensed under
+      multiple licenses, please check the respective code files". Filed en TC
+      aunque también aplica a RM (como nnunet).
+
+  - id: sam_med3d
+    medmlx_package: null
+    name: "SAM-Med3D (segmentación 3D interactiva por prompts)"
+    modality: TC / RM
+    task: segmentación 3D interactiva (prompts de punto) de órganos y lesiones
+    upstream_repo: https://github.com/uni-medical/SAM-Med3D
+    weights_source: "checkpoint SAM-Med3D-turbo enlazado desde el README: huggingface.co/blueyo0/SAM-Med3D (sam_med3d_turbo.pth) o Google Drive; también vía el paquete medim"
+    license_code: Apache-2.0
+    license_weights: "Apache-2.0 según el repositorio; confirmar en la tarjeta del checkpoint antes de producción"
+    license_sources:
+      - https://github.com/uni-medical/SAM-Med3D/blob/main/LICENSE
+    license_verified: "2026-11-03"
+    license_flags: [none]
+    default_enabled: true
+    approx_vram_gb: unknown
+    pip_install: "git clone https://github.com/uni-medical/SAM-Med3D.git && pip install torch torchvision torchio monai edt surface-distance medim  # según el README"
+    notes: >
+      Evidencia: LICENSE (commit f3de1fa) es Apache License, Version 2.0.
+      Filed en TC aunque también aplica a RM.
