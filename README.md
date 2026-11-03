@@ -140,6 +140,7 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
 - Catálogo por modalidad: `models/catalog/{tc,rm,rx,mg,eco,common}.yaml` (las 21 entradas de MedMLX + nuevas; lo no verificado figura como `unknown`).
 - Registro de módulos: `models/modules.yaml` (prioridad P1: TC, RX tórax, QA técnico y de informes; P2: RM, MG y resto de RX; P3: ECO).
 - Implementados: `tc_organ_volumes` (TotalSegmentator + volúmenes), `rx_chest` (TorchXRayVision), `common_technical_qa` (cabeceras DICOM vs orden: modalidad, región, lateralidad, descripción de serie), `common_report_qa` (reglas sobre texto desidentificado en español: lateralidad derecho/izquierdo, hallazgos críticos sin constancia de comunicación, pregunta clínica respondida; gancho LLM desactivado por defecto).
+- RM (`qa/rm.py`, `adapters/rm_*.py`): `rm_synthseg_volumetry` (SynthSeg vía `mri_synthseg` o el repo; TensorFlow, no PyTorch), `rm_brain_tumor` (bundle MONAI `brats_mri_segmentation`; nnU-Net v2 solo con modelo propio), `rm_prostate_pirads` (PI-CAI; pesos **no comerciales**: exige `accept_noncommercial=True` o `MEDIMG_ACCEPT_NONCOMMERCIAL=1`; da probabilidad csPCa, no categoría PI-RADS), `rm_ms_lesions` (LST-AI: recuento, volumen y localización). Los estudios multisecuencia son una carpeta por caso con un NIfTI por secuencia (nombres con `t1c`/`t1`/`t2`/`flair`, `t2w`/`adc`/`hbv`). Instalar con `pip install -e ".[rm]"`.
 - Kaggle: `medimg-kaggle generate-job --module rx_chest --dataset usuario/ds --out jobs/x`; el runner enruta por `Modality` DICOM (CT→tc, MR→rm, CR/DX→rx, MG→mg, US→eco) y marca como `skipped` lo que no corresponde.
 - CLI: `medimg-kaggle list-modules`. MCP: `list_modules`, `run_qa(module, study, dry_run=True)`.
 
@@ -153,10 +154,10 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
 | `rx_chest` | rx | P1 | implemented | torchxrayvision |
 | `common_technical_qa` | common | P1 | implemented | — |
 | `common_report_qa` | common | P1 | implemented | — |
-| `rm_synthseg_volumetry` | rm | P2 | stub | synthseg |
-| `rm_brain_tumor` | rm | P2 | stub | segresnet |
-| `rm_prostate_pirads` | rm | P2 | stub | picai_baseline |
-| `rm_ms_lesions` | rm | P2 | stub | ms_lesion_seg |
+| `rm_synthseg_volumetry` | rm | P2 | implemented | synthseg |
+| `rm_brain_tumor` | rm | P2 | implemented | brats_mri_segmentation, nnunet |
+| `rm_prostate_pirads` | rm | P2 | implemented (no comercial, opt-in) | picai_baseline |
+| `rm_ms_lesions` | rm | P2 | implemented | ms_lesion_seg (LST-AI) |
 | `mg_density` | mg | P2 | stub | mg_density_model |
 | `mg_mass_calc` | mg | P2 | stub | mg_mass_calc_model |
 | `mg_prior_comparison` | mg | P2 | stub | — |

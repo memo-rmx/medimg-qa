@@ -5,6 +5,9 @@
 # commercial or clinical use. license_flags: non_commercial | gated | custom
 # | none (none = permissive OSI license such as Apache-2.0/MIT/BSD with no
 # extra restriction known).
+# License verification (2026-11-03, rm session): each entry lists the
+# upstream files that were read in `license_sources`. Weight terms that no
+# checkpoint-specific source states are recorded as such, not assumed.
 
 models:
   - id: synthseg
@@ -13,48 +16,96 @@ models:
     modality: brain MRI or CT (contrast/resolution agnostic)
     task: segmentation (whole-brain parcellation) + quality control
     upstream_repo: https://github.com/BBillot/SynthSeg
-    weights_source: huggingface.co/MedMLX/synthseg-mlx (MLX port); upstream weights ship with the SynthSeg repo / FreeSurfer distribution
-    license_code: Apache-2.0
-    license_weights: Apache-2.0
-    license_flags: [none]
+    weights_source: "SynthSeg 1.0 weights in the repo `models/` folder; SynthSeg 2.0 / robust / QC weights downloaded manually from the UCL SharePoint link in the README (install step 3); also bundled in FreeSurfer 7.3+ (`mri_synthseg`). MLX port: huggingface.co/MedMLX/synthseg-mlx"
+    license_code: Apache-2.0 (verified, https://github.com/BBillot/SynthSeg/blob/master/LICENSE.txt)
+    license_weights: "Apache-2.0 for files distributed in the repository (README: 'This code is under Apache 2.0 licensing'); the 2.0/robust weights hosted on UCL SharePoint carry no separate license statement; the FreeSurfer route is under the FreeSurfer license (free, registration + license.txt)"
+    license_flags: [custom]
+    license_sources:
+      - https://github.com/BBillot/SynthSeg/blob/master/LICENSE.txt
+      - https://github.com/BBillot/SynthSeg/blob/master/README.md
     approx_vram_gb: unknown
-    pip_install: "git clone https://github.com/BBillot/SynthSeg.git  # TensorFlow/Keras, NOT PyTorch; also distributed inside FreeSurfer 7.2+ (`mri_synthseg`)"
+    pip_install: "git clone https://github.com/BBillot/SynthSeg.git && pip install tensorflow==2.x keras nibabel  # TensorFlow/Keras, NOT PyTorch; or FreeSurfer 7.3+ `mri_synthseg`"
+    adapter: medimg_kaggle.adapters.rm_synthseg.SynthSegAdapter
     notes: >
-      IMPORTANT: upstream SynthSeg is TensorFlow/Keras-based, not PyTorch,
-      unlike most other entries in this catalog. On Kaggle, either use the
-      TF repo directly or run `mri_synthseg` from a FreeSurfer container.
-      Backs the rm_synthseg_volumetry QA module.
+      Upstream SynthSeg is TensorFlow/Keras; there is no official PyTorch
+      release, so the adapter calls the upstream CLI (`mri_synthseg` or
+      `scripts/commands/SynthSeg_predict.py`, same flags) via subprocess and
+      parses its --vol/--qc CSVs. flag `custom` = the 2.0 weights lack an
+      explicit license and the FreeSurfer route has its own terms; not
+      restricted as non-commercial. Backs rm_synthseg_volumetry.
 
-  # --- New SUPPORT-skeleton candidates ---
+  - id: brats_mri_segmentation
+    medmlx_package: null  # MLX port of the same network: segresnet-mlx (see common.yaml:segresnet)
+    name: "MONAI Model Zoo bundle brats_mri_segmentation (SegResNet, BraTS 2018)"
+    modality: "RM (brain MRI: T1c, T1, T2, FLAIR; co-registered, skull-stripped, 1 mm)"
+    task: segmentation (glioma sub-regions TC / WT / ET)
+    upstream_repo: https://github.com/Project-MONAI/model-zoo/tree/dev/models/brats_mri_segmentation
+    weights_source: "`python -m monai.bundle download brats_mri_segmentation` (bundle 0.5.x, hosted on Hugging Face/MONAI hosting); models/model.pt"
+    license_code: Apache-2.0 (verified, bundle LICENSE)
+    license_weights: "Apache-2.0 (bundle LICENSE and docs/README 'License' section cover the bundle incl. weights); trained on BraTS 2018 challenge data; metadata.json intended_use: 'This is an example, not to be used for diagnostic purposes'"
+    license_flags: [none]
+    license_sources:
+      - https://github.com/Project-MONAI/model-zoo/blob/dev/models/brats_mri_segmentation/LICENSE
+      - https://github.com/Project-MONAI/model-zoo/blob/dev/models/brats_mri_segmentation/configs/metadata.json
+      - https://github.com/Project-MONAI/model-zoo/blob/dev/models/brats_mri_segmentation/docs/README.md
+    approx_vram_gb: unknown
+    pip_install: "pip install monai torch nibabel"
+    adapter: medimg_kaggle.adapters.rm_brain_tumor.BrainTumorAdapter
+    notes: >
+      PyTorch. Default backend of rm_brain_tumor; pre/post-processing follows
+      configs/inference.json (non-zero channel-wise normalisation, sliding
+      window 240x240x160, sigmoid > 0.5, ET->4 / TC->1 / WT->2). Same
+      network family as the shared `segresnet` entry (common.yaml). The
+      optional nnU-Net backend of rm_brain_tumor uses the `nnunet` entry
+      (tc.yaml) with a user-supplied BraTS model: nnU-Net v2 publishes no
+      pretrained BraTS checkpoint, so it is never the default.
 
   - id: picai_baseline
     medmlx_package: null
-    name: "PI-CAI baseline (prostate MRI lesion detection/classification)"
-    modality: "RM (multiparametric prostate MRI: T2W, ADC, high-b-value DWI)"
-    task: detection + classification (clinically significant prostate cancer, PI-RADS-like likelihood map)
-    upstream_repo: https://github.com/DIAGNijmegen/picai_baseline
-    weights_source: "released alongside the PI-CAI grand challenge (Grand Challenge/Zenodo); exact current hosting not re-verified here"
-    license_code: unknown (check repository LICENSE file)
-    license_weights: "unknown exact terms; PI-CAI challenge materials have historically been distributed for research use - verify non-commercial status before any commercial/clinical use"
-    license_flags: [custom, non_commercial]
+    name: "PI-CAI baseline nnU-Net (semi-supervised), csPCa detection on bpMRI"
+    modality: "RM (biparametric prostate MRI: T2W, ADC, high-b-value DWI)"
+    task: detection (clinically significant prostate cancer likelihood map + case-level likelihood)
+    upstream_repo: https://github.com/DIAGNijmegen/picai_nnunet_semi_supervised_gc_algorithm
+    weights_source: "`results/` folder (nnU-Net v1 Task2203_picai_baseline, 5 folds, model_best) shipped with the Grand Challenge algorithm container/repo; training: https://github.com/DIAGNijmegen/picai_baseline"
+    license_code: Apache-2.0 (verified, LICENSE of picai_baseline and of the GC algorithm repo)
+    license_weights: "Research use only: trained on the PI-CAI Public Training and Development Dataset with picai_labels, licensed CC BY-NC 4.0 (verified, picai_labels README/LICENSE); algorithm card: 'For research use only'. No checkpoint-specific license file found."
+    license_flags: [non_commercial, custom]
+    license_sources:
+      - https://github.com/DIAGNijmegen/picai_baseline/blob/main/LICENSE
+      - https://github.com/DIAGNijmegen/picai_nnunet_semi_supervised_gc_algorithm/blob/master/LICENSE
+      - https://github.com/DIAGNijmegen/picai_nnunet_semi_supervised_gc_algorithm/blob/master/README.md
+      - https://github.com/DIAGNijmegen/picai_labels/blob/main/LICENSE
     approx_vram_gb: unknown
-    pip_install: unknown
+    pip_install: "pip install picai_prep picai_baseline report_guided_annotation SimpleITK nnunet  # nnU-Net v1"
+    adapter: medimg_kaggle.adapters.rm_prostate.PicaiBaselineAdapter
     notes: >
-      Medium confidence on the non_commercial flag, inferred from the
-      challenge's typical research-use distribution pattern, not a direct
-      license-file citation; re-check before relying on it. Candidate model
-      for the rm_prostate_pirads QA module.
+      PyTorch (nnU-Net v1). Non-commercial: the adapter refuses to run unless
+      accept_noncommercial=True or MEDIMG_ACCEPT_NONCOMMERCIAL=1. Pipeline
+      mirrors the GC algorithm process.py (picai_prep Sample, nnUNet_predict
+      --save_npz, softmax back to T2W grid, extract_lesion_candidates
+      threshold='dynamic'). Output is a csPCa likelihood, not a PI-RADS
+      category; backs rm_prostate_pirads (PI-RADS support).
 
   - id: ms_lesion_seg
     medmlx_package: null
-    name: "Multiple sclerosis (MS) lesion segmentation"
-    modality: RM (brain MRI, typically FLAIR +/- T1/T2)
-    task: segmentation (white-matter MS lesion load / new-lesion detection)
-    upstream_repo: "unknown (candidates include MSSEG/MSSEG-2 challenge nnU-Net-based solutions; no single canonical maintained repo selected yet)"
-    weights_source: unknown
-    license_code: unknown
-    license_weights: unknown
-    license_flags: [custom]
+    name: "LST-AI (MS lesion segmentation, 3D U-Net ensemble)"
+    modality: RM (brain MRI, 3D T1w + 3D FLAIR)
+    task: segmentation + annotation of MS lesions (periventricular, juxtacortical, subcortical, infratentorial)
+    upstream_repo: https://github.com/CompImg/LST-AI
+    weights_source: "lst_data.zip from the GitHub release v2.0.0-data (UNet3D_MS_final_mdl{A,B,C}.pt + MNI atlas), downloaded by LST-AI on first run (LST_AI_DATA_DIR); Docker images jqmcginnis/lst-ai bake them in"
+    license_code: MIT (verified, LICENSE and setup.py license='MIT')
+    license_weights: "MIT (repository license; the weights are released by the same project with no separate license statement)"
+    license_flags: [none]
+    license_sources:
+      - https://github.com/CompImg/LST-AI/blob/main/LICENSE
+      - https://github.com/CompImg/LST-AI/blob/main/README.md
+      - https://github.com/CompImg/LST-AI/blob/main/lst_ai/utils.py
     approx_vram_gb: unknown
-    pip_install: unknown
-    notes: Candidate model for the rm_ms_lesions QA module; not yet evaluated or selected.
+    pip_install: "pip install lst-ai  # PyTorch; pulls greedy, HD-BET and FastSurfer deps"
+    adapter: medimg_kaggle.adapters.rm_ms_lesions.LstAiAdapter
+    notes: >
+      README disclaimer: research-only, not validated or approved for clinical
+      use. PyTorch since v2.0.0 (validated against the original TF models).
+      The adapter calls `lst --t1 --flair --output --temp --device` and counts
+      lesions (26-connected components) on space-flair_seg-lst.nii.gz, plus
+      per-location counts from the annotated mask. Backs rm_ms_lesions.

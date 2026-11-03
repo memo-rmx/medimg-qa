@@ -7,12 +7,21 @@ from .base import Adapter, RunResult
 from .stubs import StubAdapter
 from .totalsegmentator import TotalSegmentatorAdapter
 from .torchxrayvision_adapter import RxChestAdapter
+from .rm_brain_tumor import BrainTumorAdapter
+from .rm_ms_lesions import LstAiAdapter
+from .rm_prostate import PicaiBaselineAdapter
+from .rm_synthseg import SynthSegAdapter
 
 #: Explicit real adapters, keyed by catalog model id. Every other id falls
 #: back to StubAdapter.
 _REAL_ADAPTERS: dict[str, type[Adapter]] = {
     "totalsegmentator": TotalSegmentatorAdapter,
     "torchxrayvision": RxChestAdapter,
+    # RM (MRI)
+    "synthseg": SynthSegAdapter,
+    "brats_mri_segmentation": BrainTumorAdapter,
+    "picai_baseline": PicaiBaselineAdapter,
+    "ms_lesion_seg": LstAiAdapter,
 }
 
 
@@ -44,6 +53,10 @@ __all__ = [
     "StubAdapter",
     "TotalSegmentatorAdapter",
     "RxChestAdapter",
+    "SynthSegAdapter",
+    "BrainTumorAdapter",
+    "PicaiBaselineAdapter",
+    "LstAiAdapter",
     "get_adapter",
     "registered_real_adapters",
     "list_models",
