@@ -156,9 +156,25 @@ def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str,
     # unless explicitly opted in (kwargs or MEDIMG_ALLOW_* / MEDIMG_ENABLE_MODELS).
     from .qa.license_audit import ensure_module_allowed
 
+    #
+    # Modules declaring ``license_gate: on_use`` in models/modules.yaml apply
+    # the SAME gate (license_audit.ensure_model_allowed) themselves, only to
+    # the model actually used for inference (no inference -> no check, e.g.
+    # manual/sidecar inputs or an injected model): the options are then
+    # forwarded to the module instead of being consumed here.
     license_opts = {k: opts.pop(k) for k in LICENSE_OPT_KEYS if k in opts}
+    if license_gate_mode(entry) == "on_use":
+        return impl(Path(study_path), **opts, **license_opts)
     ensure_module_allowed(entry, **license_opts)
     return impl(Path(study_path), **opts)
+
+
+def license_gate_mode(entry: dict[str, Any]) -> str:
+    """``"upfront"`` (default: every declared model checked before running) or ``"on_use"``."""
+    mode = str(entry.get("license_gate") or "upfront").strip().lower()
+    if mode not in {"upfront", "on_use"}:
+        raise ModuleError(f"module {entry.get('id')!r}: unknown license_gate {mode!r} (upfront | on_use)")
+    return mode
 
 
 def registered_implementations() -> list[str]:
@@ -174,4 +190,5 @@ __all__ = [
     "run_module",
     "registered_implementations",
     "LICENSE_OPT_KEYS",
+    "license_gate_mode",
 ]

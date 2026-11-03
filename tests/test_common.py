@@ -611,3 +611,102 @@ def test_export_allowlist_covers_technical_qa(tmp_path, monkeypatch):
     result = technical_qa.run(tmp_path / "s", order={"modality": "MR"})
     clean, redacted = export.export_structured(result, export.schema_for(module_id="common_technical_qa"))
     assert redacted == 0 and clean == json.loads(json.dumps(result))
+
+
+# --- 9) generic pieces shared by modality branches: Pattern, OneOf, license_gate: on_use
+def test_export_pattern_and_oneof():
+    from medimg_kaggle.qa import export
+
+    weights = export.Pattern(r"[a-z0-9_]{1,64}:sha256-[0-9a-f]{16}|hf:[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+")
+    schema = export.Obj({"weights": weights, "value": export.OneOf(export.TOKEN, export.ListOf(export.TOKEN))})
+    ok, n = export.export_structured({"weights": "model_x:sha256-0123456789abcdef", "value": ["a", "b"]}, schema)
+    assert ok == {"weights": "model_x:sha256-0123456789abcdef", "value": ["a", "b"]} and n == 0
+    assert export.export_structured({"value": "single"}, schema) == ({"value": "single"}, 0)
+    # Pattern: no full match, a UID, or anything the generic scrub would change -> redacted.
+    for bad in ("/mnt/otro/w.pt", "model_x:sha256-0123", "hf:org/1.2.840.113619.2.55", "hf:org/SYNTH-PATIENT-42"):
+        clean, n = export.export_structured({"weights": bad}, schema, replacements={"SYNTH-PATIENT-42": "<input>"})
+        assert clean == {"weights": export.REDACTED} and n == 1, bad
+    # OneOf: a candidate that would need a redaction is not accepted.
+    clean, n = export.export_structured({"value": ["ok", "/mnt/otro/paciente.dcm"]}, schema)
+    assert clean == {"value": export.REDACTED} and n == 1
+
+
+def _on_use_registry(tmp_path, monkeypatch, gate="on_use"):
+    """Synthetic registry: one non_commercial model and a fake module that uses it only when needed."""
+    import yaml
+
+    from medimg_kaggle import modules as mods_mod
+    from medimg_kaggle.qa import export
+
+    _write_registry(tmp_path, monkeypatch, [{"id": "nc_model", "license_flags": ["non_commercial"]}], [])
+    (tmp_path / "modules.yaml").write_text(yaml.safe_dump({"modules": [{
+        "id": "fake_on_use", "modality": "common", "priority": "P2", "status": "implemented",
+        "models": ["nc_model"], "license_gate": gate, "description": "synthetic on_use module"}]}), encoding="utf-8")
+    seen = {}
+
+    def impl(study_path, **opts):
+        seen.update(opts)
+        if "needs_model" in Path(study_path).name:
+            try:
+                license_audit.ensure_model_allowed(
+                    "nc_model", allow_non_commercial=opts.get("allow_non_commercial", False),
+                    allow_gated=opts.get("allow_gated", False), enable_models=opts.get("enable_models"))
+            except license_audit.LicenseError as exc:
+                raise license_audit.LicenseError(f"{exc} (input {study_path})") from None
+            return {"weights": "nc_model:sha256-0123456789abcdef", "issues": []}
+        return {"weights": None, "issues": ["manual landmarks: no model used"]}
+
+    monkeypatch.setitem(mods_mod._IMPLEMENTATIONS, "fake_on_use", impl)
+    monkeypatch.setitem(export.MODULE_SCHEMAS, "fake_on_use", export.Obj({
+        "weights": export.Pattern(r"[a-z0-9_]{1,64}:sha256-[0-9a-f]{16}"), "issues": export.ListOf(export.TEXT)}))
+    return seen
+
+
+def test_run_module_license_gate_on_use(tmp_path, monkeypatch):
+    from medimg_kaggle.modules import ModuleError, license_gate_mode
+
+    seen = _on_use_registry(tmp_path, monkeypatch)
+    manual, needs = tmp_path / "case_manual.json", tmp_path / "case_needs_model.json"
+    for p in (manual, needs):
+        p.write_text("{}", encoding="utf-8")
+    # No upfront block: a case that does not use the model runs.
+    assert run_module("fake_on_use", manual)["issues"] == ["manual landmarks: no model used"]
+    # The module applies the same gate at the point of use.
+    with pytest.raises(license_audit.LicenseError, match="non_commercial"):
+        run_module("fake_on_use", needs)
+    # Opt-ins are forwarded to on_use modules (not consumed by run_module).
+    assert run_module("fake_on_use", needs, allow_non_commercial=True)["weights"].startswith("nc_model:")
+    assert seen["allow_non_commercial"] is True
+    assert license_gate_mode({"id": "m"}) == "upfront"
+    with pytest.raises(ModuleError, match="license_gate"):
+        license_gate_mode({"id": "m", "license_gate": "later"})
+
+
+def test_run_module_license_gate_upfront_still_blocks(tmp_path, monkeypatch):
+    _on_use_registry(tmp_path, monkeypatch, gate="upfront")
+    manual = tmp_path / "case_manual.json"
+    manual.write_text("{}", encoding="utf-8")
+    with pytest.raises(license_audit.LicenseError):
+        run_module("fake_on_use", manual)
+
+
+def test_runner_on_use_blocks_per_case(tmp_path, monkeypatch):
+    _on_use_registry(tmp_path, monkeypatch)
+    ds = tmp_path / "input" / "ds"
+    (ds / "SYNTH-PATIENT-42_case").mkdir(parents=True)
+    (ds / "SYNTH-PATIENT-42_case" / "a_needs_model.nii").write_bytes(b"synthetic")
+    r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODULE_ID="fake_on_use")
+    assert r.license_gate() is None  # not blocked before installing deps
+    assert r.main() == 4  # every considered case refused by the gate
+    text = (tmp_path / "out" / "manifest.json").read_text()
+    run = json.loads(text)["runs"][0]
+    assert run["status"] == "blocked_by_license" and run["error_type"] == "LicenseError"
+    assert "SYNTH-PATIENT" not in text and str(tmp_path) not in text and "<input>" in run["error"]
+
+    (ds / "SYNTH-PATIENT-42_case" / "b_manual.nii").write_bytes(b"synthetic")
+    r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODULE_ID="fake_on_use")
+    assert r.main() == 3  # one ok, one blocked: partial
+    runs = json.loads((tmp_path / "out" / "manifest.json").read_text())["runs"]
+    assert sorted(x["status"] for x in runs) == ["blocked_by_license", "ok"]
+    r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODULE_ID="fake_on_use", MEDIMG_ALLOW_NON_COMMERCIAL="1")
+    assert r.main() == 0

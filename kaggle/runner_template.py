@@ -102,9 +102,16 @@ def license_gate() -> str | None:
     }
     try:
         if MODULE_ID:
-            from medimg_kaggle.modules import get_module
+            from medimg_kaggle.modules import get_module, license_gate_mode
 
-            ensure_module_allowed(get_module(MODULE_ID), **opts)
+            module = get_module(MODULE_ID)
+            if license_gate_mode(module) == "on_use":
+                # Whether a catalog model runs depends on each case (e.g.
+                # manual/sidecar inputs need none), so the module applies the
+                # same gate per case at the point of use; a refused case is
+                # recorded as status "blocked_by_license".
+                return None
+            ensure_module_allowed(module, **opts)
         else:
             ensure_model_allowed(MODEL_ID, **opts)
     except LicenseError as exc:
@@ -129,6 +136,7 @@ def main() -> int:
         subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", *reqs])
     from medimg_kaggle.adapters import get_adapter
     from medimg_kaggle.qa import contract, export
+    from medimg_kaggle.qa.license_audit import LicenseError
 
     dataset_dir = KAGGLE_INPUT_ROOT / DATASET_SLUG
     if not dataset_dir.exists():
@@ -204,6 +212,8 @@ def main() -> int:
             entry.pop("output_path", None)
             entry.pop("redacted_fields", None)
             entry.update(contract.error_fields(exc, hide))
+            if isinstance(exc, LicenseError):  # license_gate: on_use modules refuse per case
+                entry["status"] = "blocked_by_license"
             print(f"error processing {case_id}: {entry['error']}", file=sys.stderr)
         manifest["runs"].append(entry)
 
@@ -212,6 +222,8 @@ def main() -> int:
     print(f"wrote {manifest_path}")
     ok = sum(r["status"] == "ok" for r in manifest["runs"])
     considered = sum(r["status"] != "skipped" for r in manifest["runs"])
+    if considered and all(r["status"] == "blocked_by_license" for r in manifest["runs"] if r["status"] != "skipped"):
+        return 4  # every case refused by the (on_use) license gate
     if not inputs or ok == 0:
         return 2  # nothing processed: make the kernel fail visibly
     return 0 if ok == considered else 3  # 3 = partial success
