@@ -102,6 +102,10 @@ _IMPLEMENTATIONS: dict[str, Callable[..., dict[str, Any]]] = {
     "common_technical_qa": _run_common_technical_qa,
     "common_report_qa": _run_common_report_qa,
 }
+# RX P2 modules live in qa/rx_modules.py (heavy deps imported lazily there).
+from .qa.rx_modules import RX_IMPLEMENTATIONS  # noqa: E402
+
+_IMPLEMENTATIONS.update(RX_IMPLEMENTATIONS)
 
 
 def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str, Any]:

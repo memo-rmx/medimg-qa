@@ -1,0 +1,392 @@
+"""RX P2 modules: synthetic images, mocked models, no weights, no patient data."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import math
+import sys
+import types
+
+import numpy as np
+import pytest
+
+from medimg_kaggle.adapters import get_adapter
+from medimg_kaggle.adapters import rx_models
+from medimg_kaggle.catalog import get_model
+from medimg_kaggle.modules import get_module, registered_implementations, run_module
+from medimg_kaggle.qa import rx_measurements as geo
+
+RX_MODULES = ["rx_tubes_lines", "rx_fracture", "rx_bone_age", "rx_cobb", "rx_leg_length", "rx_knee_kl",
+              "rx_ped_acetabular"]
+
+
+@pytest.fixture
+def npy_image(tmp_path):
+    """Synthetic 64x48 gradient 'radiograph' saved as .npy (no real patient data)."""
+    arr = np.tile(np.linspace(0, 4095, 48, dtype=np.float32), (64, 1))
+    path = tmp_path / "case1.npy"
+    np.save(path, arr)
+    return path
+
+
+@pytest.fixture
+def dicom_image(tmp_path):
+    pydicom = pytest.importorskip("pydicom")
+    from pydicom.dataset import FileDataset, FileMetaDataset
+    from pydicom.uid import ExplicitVRLittleEndian, generate_uid
+
+    meta = FileMetaDataset()
+    meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    meta.MediaStorageSOPClassUID = "1.2.840.10008.5.1.4.1.1.1.1"
+    meta.MediaStorageSOPInstanceUID = generate_uid()
+    path = tmp_path / "dx" / "img.dcm"
+    path.parent.mkdir()
+    ds = FileDataset(str(path), {}, file_meta=meta, preamble=b"\0" * 128)
+    ds.Modality = "DX"
+    ds.PatientSex = "F"
+    ds.PhotometricInterpretation = "MONOCHROME1"
+    ds.Rows, ds.Columns = 20, 10
+    ds.SamplesPerPixel = 1
+    ds.BitsAllocated = ds.BitsStored = 16
+    ds.HighBit = 15
+    ds.PixelRepresentation = 0
+    ds.ImagerPixelSpacing = [0.5, 0.25]
+    pixels = np.zeros((20, 10), dtype=np.uint16)
+    pixels[:, 5:] = 1000
+    ds.PixelData = pixels.tobytes()
+    ds.save_as(path)
+    _ = pydicom  # silence linters
+    return path
+
+
+# ------------------------------------------------------------------ registry
+
+
+def test_rx_modules_registered_and_implemented():
+    impls = set(registered_implementations())
+    for mid in RX_MODULES:
+        assert get_module(mid)["status"] == "implemented"
+        assert mid in impls
+
+
+def test_rx_catalog_entries_have_license_source_and_gate():
+    for mid in RX_MODULES:
+        for model_id in get_module(mid)["models"]:
+            entry = get_model(model_id)
+            assert "license_source" in entry and "default_enabled" in entry
+            if {"non_commercial", "gated"} & set(entry["license_flags"]):
+                assert entry["default_enabled"] is False
+            assert type(get_adapter(model_id)).__name__ != "StubAdapter"
+
+
+# ------------------------------------------------------------------ image io
+
+
+def test_load_npy_and_resize(npy_image):
+    img = rx_models.load_rx_image(npy_image)
+    assert img.pixels.shape == (64, 48)
+    x = rx_models.prepare_input(img, 32)
+    assert x.shape == (32, 32) and 0.0 <= x.min() and x.max() <= 1.0
+
+
+def test_load_dicom_monochrome1_and_spacing(dicom_image):
+    img = rx_models.load_rx_image(dicom_image.parent)  # directory input
+    assert img.pixel_spacing_mm == (0.5, 0.25) and img.spacing_source == "ImagerPixelSpacing"
+    assert img.header["PatientSex"] == "F"
+    # MONOCHROME1 inverted: originally bright right half becomes dark
+    assert img.pixels[:, :5].mean() > img.pixels[:, 5:].mean()
+
+
+def test_resize_bilinear_identity_and_constant():
+    a = np.arange(12, dtype=np.float32).reshape(3, 4)
+    assert np.allclose(rx_models.resize_bilinear(a, (3, 4)), a)
+    assert np.allclose(rx_models.resize_bilinear(np.full((5, 5), 7.0), (9, 2)), 7.0)
+
+
+# ------------------------------------------------------------------ geometry
+
+
+def _vertebra(cx, cy, tilt_deg, w=40, h=20):
+    t = math.radians(tilt_deg)
+    dx, dy = math.cos(t), math.sin(t)
+    ux, uy = -dy, dx  # perpendicular (pointing down in image coords)
+    corners = []
+    for sy in (-0.5, 0.5):
+        for sx in (-0.5, 0.5):
+            corners.append([cx + sx * w * dx + sy * h * ux, cy + sx * w * dy + sy * h * uy])
+    return corners  # TL, TR, BL, BR
+
+
+def test_cobb_angle_synthetic_curve():
+    tilts = [0, 5, 10, 15, 10, 0, -10, -20, -10, 0]
+    verts = [_vertebra(100, 30 * i, t) for i, t in enumerate(tilts)]
+    res = geo.cobb_angle(verts)
+    assert res["cobb_angle_deg"] == pytest.approx(35.0, abs=0.1)
+    assert (res["upper_end_vertebra"], res["lower_end_vertebra"]) == ("V4", "V8")
+    assert res["severity"].startswith("moderate")
+
+
+def test_cobb_straight_spine_is_zero():
+    res = geo.cobb_angle([_vertebra(0, 30 * i, 0) for i in range(17)])
+    assert res["cobb_angle_deg"] == 0 and res["upper_end_vertebra"] == "T1"
+
+
+def test_leg_length_with_and_without_spacing():
+    lm = {"femoral_head_right": [10, 0], "ankle_right": [10, 800], "knee_right": [10, 420],
+          "femoral_head_left": [90, 0], "ankle_left": [90, 760]}
+    res = geo.leg_length(lm, (0.5, 0.5), threshold_mm=15)
+    assert res["length_right"] == 400 and res["length_left"] == 380
+    assert res["discrepancy"] == 20 and res["shorter_side"] == "left" and res["flag"]
+    assert res["femur_right"] == 210 and res["tibia_right"] == 190
+    px = geo.leg_length(lm)
+    assert px["unit"] == "px" and px["flag"] is False
+
+
+def test_acetabular_index_geometry():
+    # Patient right hip is on image left. Hilgenreiner horizontal at y=100.
+    lm = {"triradiate_right": [80, 100], "triradiate_left": [120, 100],
+          "acetabular_roof_right": [80 - 30 * math.cos(math.radians(35)), 100 - 30 * math.sin(math.radians(35))],
+          "acetabular_roof_left": [120 + 30 * math.cos(math.radians(20)), 100 - 30 * math.sin(math.radians(20))]}
+    res = geo.acetabular_index(lm)
+    assert res["acetabular_index_right_deg"] == pytest.approx(35, abs=0.1)
+    assert res["acetabular_index_left_deg"] == pytest.approx(20, abs=0.1)
+    assert res["flag_right"] and not res["flag_left"] and res["asymmetry_deg"] == pytest.approx(15, abs=0.2)
+
+
+def test_decode_heatmaps_and_coords():
+    hm = np.zeros((2, 8, 8), dtype=np.float32)
+    hm[0, 2, 6] = 1  # y=2, x=6
+    hm[1, 7, 0] = 1
+    pts = rx_models.decode_landmarks(hm, (80, 160), (8, 8))
+    assert pts[0] == pytest.approx([(6.5) * 20, (2.5) * 10])
+    assert pts[1] == pytest.approx([0.5 * 20, 7.5 * 10])
+    coords = rx_models.decode_landmarks(np.array([[0.5, 0.25]]), (80, 160), (8, 8))
+    assert coords == [[80.0, 20.0]]
+
+
+# ------------------------------------------------------------------ modules
+
+
+def test_rx_cobb_from_sidecar(tmp_path, npy_image):
+    verts = [_vertebra(100, 30 * i, t) for i, t in enumerate([0, 10, 20, 10, 0, -15, 0])]
+    (tmp_path / "case1.landmarks.json").write_text(json.dumps({"vertebrae": verts}))
+    out = run_module("rx_cobb", npy_image, output_dir=tmp_path / "o")
+    assert out["cobb_angle_deg"] == pytest.approx(35, abs=0.1)
+    assert out["landmark_source"].startswith("sidecar") and out["issues"]
+    assert json.loads((tmp_path / "o" / "rx_cobb.json").read_text())["module"] == "rx_cobb"
+
+
+def test_rx_leg_length_from_model_predict(tmp_path, npy_image):
+    # 6 normalized (x, y) landmarks in LEG_LANDMARKS order; image is 64x48 px.
+    coords = np.array([[0.2, 0.0], [0.2, 0.5], [0.2, 1.0], [0.8, 0.0], [0.8, 0.5], [0.8, 0.75]])
+    out = run_module("rx_leg_length", npy_image, output_dir=tmp_path / "o",
+                     predict=lambda x: coords, pixel_spacing_mm=[2.0, 2.0], threshold_mm=20)
+    assert out["length_right"] == 128 and out["length_left"] == 96
+    assert out["shorter_side"] == "left" and out["issues"]
+
+
+def test_rx_leg_length_without_spacing_warns(tmp_path, npy_image):
+    lm = {"femoral_head_right": [0, 0], "ankle_right": [0, 10], "femoral_head_left": [5, 0], "ankle_left": [5, 10]}
+    out = run_module("rx_leg_length", npy_image, landmarks=lm)
+    assert out["unit"] == "px" and any("pixel spacing" in i for i in out["issues"])
+
+
+def test_rx_ped_acetabular_from_opts(npy_image):
+    lm = {"triradiate_right": [10, 50], "triradiate_left": [40, 50],
+          "acetabular_roof_right": [0, 40], "acetabular_roof_left": [50, 48]}
+    out = run_module("rx_ped_acetabular", npy_image, landmarks=lm)
+    assert out["acetabular_index_right_deg"] == pytest.approx(45, abs=0.1)
+    assert len(out["issues"]) == 1 and "right" in out["issues"][0]
+
+
+def test_landmark_module_without_any_source_explains(npy_image):
+    with pytest.raises(RuntimeError, match="No weights given"):
+        run_module("rx_ped_acetabular", npy_image)
+
+
+def test_rx_knee_kl(npy_image, tmp_path):
+    seen = {}
+
+    def predict(x):
+        seen["shape"] = x.shape
+        return np.array([0.0, 0.1, 0.2, 3.0, 0.5])
+
+    out = run_module("rx_knee_kl", npy_image, output_dir=tmp_path, predict=predict)
+    assert seen["shape"] == (224, 224)
+    assert out["kl_grade"] == 3 and out["osteoarthritis"] and out["issues"]
+    assert sum(out["kl_probabilities"].values()) == pytest.approx(1, abs=1e-3)
+
+
+def test_rx_tubes_lines_requires_license_opt_in(npy_image):
+    with pytest.raises(rx_models.LicenseNotAcceptedError):
+        run_module("rx_tubes_lines", npy_image, predict=lambda x: np.zeros(11))
+
+
+def test_rx_tubes_lines_flags(npy_image, tmp_path):
+    logits = np.full(11, -5.0)
+    logits[rx_models.RANZCR_LABELS.index("ETT - Abnormal")] = 3.0
+    logits[rx_models.RANZCR_LABELS.index("CVC - Borderline")] = 2.0
+    logits[rx_models.RANZCR_LABELS.index("CVC - Normal")] = 1.0
+    out = run_module("rx_tubes_lines", npy_image, output_dir=tmp_path, predict=lambda x: logits,
+                     accept_license=True)
+    assert out["devices_detected"]["ETT"] and out["devices_detected"]["CVC"] and not out["devices_detected"]["NGT"]
+    assert any(i.startswith("ETT possible malposition") for i in out["issues"])
+    assert any(i.startswith("CVC borderline") for i in out["issues"])
+    assert "non_commercial" in out["license_flags"]
+
+
+def test_rx_tubes_lines_wrong_output_size(npy_image):
+    with pytest.raises(ValueError, match="expected 11"):
+        run_module("rx_tubes_lines", npy_image, predict=lambda x: np.zeros(3), accept_license=True)
+
+
+def test_rx_bone_age_with_order_sex_and_age(npy_image, tmp_path):
+    calls = {}
+
+    def predict(img_u8, female):
+        calls.update(dtype=img_u8.dtype, female=female)
+        return 150.0
+
+    out = run_module("rx_bone_age", npy_image, output_dir=tmp_path, predict=predict,
+                     order={"patient_sex": "F", "age_years": 10})
+    assert calls == {"dtype": np.uint8, "female": 1}
+    assert out["bone_age_years"] == 12.5 and out["delta_months"] == 30
+    assert out["issues"] and "advanced" in out["issues"][0]
+
+
+def test_rx_bone_age_requires_sex(npy_image):
+    with pytest.raises(ValueError, match="sex"):
+        run_module("rx_bone_age", npy_image, predict=lambda *a: 100.0)
+
+
+class _FakeBoxes:
+    def __init__(self):
+        self.cls = np.array([3, 7])
+        self.conf = np.array([0.9, 0.4])
+        self.xyxy = np.array([[1, 2, 3, 4], [5, 6, 7, 8]])
+
+
+class _FakeYolo:
+    def predict(self, img, conf, imgsz, verbose):
+        assert img.ndim == 3 and img.shape[-1] == 3 and img.dtype == np.uint8
+        return [types.SimpleNamespace(names={3: "fracture", 7: "periostealreaction"}, boxes=_FakeBoxes())]
+
+
+def test_rx_fracture_with_mock_yolo(npy_image, tmp_path):
+    out = run_module("rx_fracture", npy_image, output_dir=tmp_path, model=_FakeYolo())
+    assert out["fracture_suspected"] and len(out["detections"]) == 2
+    assert out["detections"][0]["label"] == "fracture" and len(out["issues"]) == 1
+
+
+def test_rx_fracture_without_weights_explains(npy_image):
+    with pytest.raises(RuntimeError, match="weights"):
+        run_module("rx_fracture", npy_image)
+
+
+# ------------------------------------------------------------------ torch path (fake torch)
+
+
+class _FakeTensor:
+    def __init__(self, a):
+        self.a = np.asarray(a)
+
+    def unsqueeze(self, dim):
+        return _FakeTensor(np.expand_dims(self.a, dim))
+
+    def float(self):
+        return _FakeTensor(self.a.astype(np.float32))
+
+    def to(self, device):
+        return self
+
+    def detach(self):
+        return self
+
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        return self.a
+
+
+@pytest.fixture
+def fake_torch(monkeypatch):
+    torch = types.ModuleType("torch")
+    torch.from_numpy = _FakeTensor
+    torch.tensor = lambda v: _FakeTensor(np.asarray(v))
+    torch.no_grad = contextlib.nullcontext
+    torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+    loaded = {}
+
+    def jit_load(path, map_location=None):
+        loaded["path"] = path
+
+        class M:
+            def eval(self):
+                return self
+
+            def __call__(self, t):
+                assert t.a.shape == (1, 1, 224, 224)
+                return _FakeTensor(np.array([[5.0, 0, 0, 0, 0]]))
+
+        return M()
+
+    torch.jit = types.SimpleNamespace(load=jit_load)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    return loaded
+
+
+def test_torchscript_checkpoint_path(fake_torch, npy_image, tmp_path):
+    ckpt = tmp_path / "kl.pt"
+    ckpt.write_bytes(b"fake")
+    out = run_module("rx_knee_kl", npy_image, checkpoint=str(ckpt))
+    assert fake_torch["path"] == str(ckpt) and out["kl_grade"] == 0
+    assert out["weights"].startswith("torchscript:")
+
+
+def test_bone_age_hf_style_model(fake_torch, npy_image, tmp_path):
+    class FakeBoneAge:
+        def preprocess(self, img):
+            return img[:32, :32]
+
+        def __call__(self, x, female):
+            assert x.a.shape == (1, 1, 32, 32) and female.a.tolist() == [0]
+            return _FakeTensor(np.array([96.0]))
+
+    out = run_module("rx_bone_age", npy_image, output_dir=tmp_path, model=FakeBoneAge(), sex="M")
+    assert out["bone_age_months"] == 96 and out["chronological_age_months"] is None and not out["issues"]
+
+
+def test_runner_has_pip_requirements_for_rx_modules():
+    from pathlib import Path
+
+    txt = (Path(__file__).resolve().parents[1] / "kaggle" / "runner_template.py").read_text()
+    for mid in RX_MODULES:
+        assert f'"{mid}"' in txt
+
+
+def test_kaggle_runner_end_to_end_rx_ped_acetabular(tmp_path, dicom_image, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    ds_dir = tmp_path / "input" / "ds"
+    ds_dir.parent.mkdir()
+    dicom_image.parent.rename(ds_dir)
+    lm = {"triradiate_right": [3, 10], "triradiate_left": [7, 10],
+          "acetabular_roof_right": [0, 9], "acetabular_roof_left": [10, 7]}
+    (ds_dir / "landmarks.json").write_text(json.dumps({"landmarks": lm}))
+
+    monkeypatch.setenv("MEDIMG_MODULE_ID", "rx_ped_acetabular")
+    monkeypatch.setenv("MEDIMG_DATASET", "ds")
+    monkeypatch.setenv("MEDIMG_SKIP_PIP", "1")
+    spec = importlib.util.spec_from_file_location("runner_rx", root / "kaggle" / "runner_template.py")
+    r = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(r)
+    r.KAGGLE_INPUT_ROOT = tmp_path / "input"
+    r.KAGGLE_OUTPUT_ROOT = tmp_path / "out"
+    assert r.main() == 0
+    run = json.loads((tmp_path / "out" / "manifest.json").read_text())["runs"][0]
+    assert run["status"] == "ok", run.get("error")
+    assert run["metadata"]["flag_left"] and not run["metadata"]["flag_right"]

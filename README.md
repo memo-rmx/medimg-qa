@@ -160,14 +160,28 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
 | `mg_density` | mg | P2 | stub | mg_density_model |
 | `mg_mass_calc` | mg | P2 | stub | mg_mass_calc_model |
 | `mg_prior_comparison` | mg | P2 | stub | — |
-| `rx_tubes_lines` | rx | P2 | stub | tube_line_position |
-| `rx_fracture` | rx | P2 | stub | fracture_detection_rx |
-| `rx_bone_age` | rx | P2 | stub | rsna_bone_age |
-| `rx_cobb` | rx | P2 | stub | cobb_angle_rx |
-| `rx_leg_length` | rx | P2 | stub | leg_length_rx |
-| `rx_knee_kl` | rx | P2 | stub | knee_kl_rx |
-| `rx_ped_acetabular` | rx | P2 | stub | ped_acetabular_rx |
+| `rx_tubes_lines` | rx | P2 | implemented | tube_line_position |
+| `rx_fracture` | rx | P2 | implemented | fracture_detection_rx |
+| `rx_bone_age` | rx | P2 | implemented | rsna_bone_age |
+| `rx_cobb` | rx | P2 | implemented | cobb_angle_rx |
+| `rx_leg_length` | rx | P2 | implemented | leg_length_rx |
+| `rx_knee_kl` | rx | P2 | implemented | knee_kl_rx |
+| `rx_ped_acetabular` | rx | P2 | implemented | ped_acetabular_rx |
 | `common_prior_comparison` | common | P2 | stub | — |
 | `eco_technical_qa` | eco | P3 | stub | — |
 | `eco_thyroid_tirads` | eco | P3 | stub | thyroid_tirads_model |
 | `eco_echo_ef` | eco | P3 | stub | echonet_dynamic |
+
+### Módulos RX P2
+
+Código: `src/medimg_kaggle/adapters/rx_models.py` (carga de DICOM/PNG/`.npy`, adaptadores) y
+`src/medimg_kaggle/qa/rx_modules.py` + `qa/rx_measurements.py` (geometría determinista).
+Fuentes y licencias de pesos en `models/catalog/rx.yaml` (`license_source`, `default_enabled`).
+
+- `rx_bone_age`: `ianpan/bone-age` (Apache-2.0); requiere sexo (`sex=`, `patient_sex` en el sidecar de orden o `PatientSex`); compara con `age_years`/`age_months` si se da.
+- `rx_fracture`: YOLOv8 (Ultralytics, AGPL-3.0) con pesos GRAZPEDWRI-DX indicados explícitamente (`weights=`); solo muñeca pediátrica.
+- `rx_tubes_lines`: contrato de 11 etiquetas RANZCR CLiP; pesos **no comerciales** → requiere `checkpoint=` y `accept_license=True`.
+- `rx_knee_kl`: clasificador KL 0-4 (checkpoint TorchScript del usuario; licencia de KneeNet sin verificar).
+- `rx_cobb`, `rx_leg_length`, `rx_ped_acetabular`: medición geométrica sobre landmarks de un sidecar `<imagen>.landmarks.json` (o `landmarks.json` dentro del directorio DICOM), de `landmarks=` o de un modelo de landmarks TorchScript (`checkpoint=`).
+
+Ningún peso se descarga por defecto ni en las pruebas; los pesos marcados `non_commercial`/`gated` no se cargan sin `accept_license=True`.

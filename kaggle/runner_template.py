@@ -32,6 +32,14 @@ PIP_REQUIREMENTS = {
     "tc_organ_volumes": ["TotalSegmentator"],
     "rx_chest": ["torchxrayvision"],
     "common_technical_qa": ["pydicom"],
+    # RX P2 (torch is preinstalled on Kaggle GPU images)
+    "rx_tubes_lines": ["pydicom"],
+    "rx_fracture": ["pydicom", "ultralytics"],
+    "rx_bone_age": ["pydicom", "transformers", "timm", "albumentations"],
+    "rx_cobb": ["pydicom"],
+    "rx_leg_length": ["pydicom"],
+    "rx_knee_kl": ["pydicom"],
+    "rx_ped_acetabular": ["pydicom"],
 }
 
 KAGGLE_INPUT_ROOT = Path("/kaggle/input")
