@@ -27,7 +27,9 @@ prior that is the same study, or ids shaped like raw DICOM UIDs (not
 pseudonymized) - the comparison is rejected with ``IdentityError``. A
 successful comparison always reports ``identity.status == "verified"``.
 
-Findings are matched by ``id`` first, then by ``label`` + ``location``, then
+Finding ids are never exported in clear: the result carries
+``contract.pseudonymize(id, "fd")`` (same key rules as the rest
+of the contract). Findings are matched by ``id`` first, then by ``label`` + ``location``, then
 (when both have ``centroid_mm``) by nearest centroid of the same label within
 ``match_distance_mm``. Size change uses ``size_mm`` (relative threshold
 ``size_rel_threshold`` AND absolute ``size_abs_threshold_mm``, RECIST-like
@@ -44,7 +46,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from .contract import IdentityError, check_same_subject
+from .contract import IdentityError, check_same_subject, pseudonymize
 
 DEFAULTS = {
     "size_rel_threshold": 0.20,
@@ -64,6 +66,11 @@ def load_study(study: dict[str, Any] | Path | str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError(f"{path} must hold a JSON object describing one study")
     return data
+
+
+def _finding_id(value: Any) -> str | None:
+    """Finding ids come from the input: export only their pseudonym ``fd-<hmac>`` (None stays None)."""
+    return pseudonymize(value, "fd")
 
 
 def _parse_date(value: Any) -> date | None:
@@ -193,15 +200,15 @@ def compare(
     findings: list[dict[str, Any]] = []
     for ci, pi, how in pairs:
         c, p = cf[ci], pf[pi]
-        findings.append({"id": c.get("id", p.get("id")), "label": c.get("label", p.get("label")),
+        findings.append({"id": _finding_id(c.get("id", p.get("id"))), "label": c.get("label", p.get("label")),
                          "location": c.get("location", p.get("location")), "matched_by": how,
                          **_classify_change(c, p, interval_days, th)})
     for ci in new_idx:
         c = cf[ci]
-        findings.append({"id": c.get("id"), "label": c.get("label"), "location": c.get("location"), "status": "new"})
+        findings.append({"id": _finding_id(c.get("id")), "label": c.get("label"), "location": c.get("location"), "status": "new"})
     for pi in resolved_idx:
         p = pf[pi]
-        findings.append({"id": p.get("id"), "label": p.get("label"), "location": p.get("location"), "status": "resolved"})
+        findings.append({"id": _finding_id(p.get("id")), "label": p.get("label"), "location": p.get("location"), "status": "resolved"})
 
     measurements: dict[str, dict[str, Any]] = {}
     cm, pm = cur.get("measurements") or {}, pri.get("measurements") or {}

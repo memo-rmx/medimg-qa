@@ -43,6 +43,12 @@ CURRENT = {
 }
 
 
+def _fd(finding_id):
+    from medimg_kaggle.qa.contract import pseudonymize
+
+    return pseudonymize(finding_id, "fd")
+
+
 def _by(findings, **kw):
     return [f for f in findings if all(f.get(k) == v for k, v in kw.items())]
 
@@ -50,7 +56,7 @@ def _by(findings, **kw):
 def test_prior_comparison_classifies_findings():
     r = prior_comparison.compare(CURRENT, PRIOR)
     f = r["findings"]
-    n1 = _by(f, id="n1")[0]
+    n1 = _by(f, id=_fd("n1"))[0]
     assert n1["status"] == "increased" and n1["matched_by"] == "id"
     assert n1["volume_doubling_time_days"] == pytest.approx(181.0, abs=0.1)  # 181 days, volume x2
     assert _by(f, location="LII")[0]["status"] == "stable"  # +0.5 mm < 2 mm
@@ -73,7 +79,7 @@ def test_prior_comparison_consistency_issues_and_thresholds():
     assert any("after the current" in i for i in r["issues"])
     assert any("modality differs" in i for i in r["issues"])
     loose = prior_comparison.compare(CURRENT, PRIOR, size_rel_threshold=0.9)
-    assert _by(loose["findings"], id="n1")[0]["status"] == "stable"
+    assert _by(loose["findings"], id=_fd("n1"))[0]["status"] == "stable"
     with pytest.raises(TypeError):
         prior_comparison.compare(CURRENT, PRIOR, bogus=1)
 
@@ -87,7 +93,7 @@ def test_prior_comparison_via_run_module_with_sidecar(tmp_path):
     r = run_module("common_prior_comparison", cur, output_dir=tmp_path / "out", order=None)
     assert r["summary"]["new"] == 1
     r2 = run_module("common_prior_comparison", cur, prior=PRIOR, size_abs_threshold_mm=10)
-    assert _by(r2["findings"], id="n1")[0]["status"] == "stable"
+    assert _by(r2["findings"], id=_fd("n1"))[0]["status"] == "stable"
 
 
 def test_runner_prior_comparison_discovers_json(tmp_path, monkeypatch):
@@ -508,7 +514,8 @@ def test_runner_manifest_has_no_original_names_or_paths(tmp_path, monkeypatch):
             if "secret" in input_path.name:
                 raise RuntimeError(f"cannot open {input_path} (case {input_path.parent.name}, uid 1.2.826.0.1.99.7)")
             output_dir.mkdir(parents=True, exist_ok=True)
-            return RunResult(output_path=output_dir / "seg.nii.gz", metadata={"input": str(input_path), "n": 1})
+            return RunResult(output_path=output_dir / "seg.nii.gz",
+                             metadata={"input": str(input_path), "task": "total", "fast": True})
 
     monkeypatch.setattr(adapters, "get_adapter", lambda model_id: FakeAdapter())
     r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODEL_ID="totalsegmentator")
@@ -518,11 +525,89 @@ def test_runner_manifest_has_no_original_names_or_paths(tmp_path, monkeypatch):
     for raw in (str(tmp_path / "input"), "input/ds", "SYNTH-PATIENT", "scan_secret", "scan_ok", "1.2.826", "Traceback"):
         assert raw not in text, raw
     assert all(run["input"].startswith("file-") for run in man["runs"])
-    assert {Path(run["output_dir"]).name for run in man["runs"]} == {run["input"] for run in man["runs"]}
+    assert all(run["output_dir"] == run["input"] for run in man["runs"])  # relative to the outputs root
     assert sorted(p.name for p in (tmp_path / "out").iterdir() if p.is_dir()) == sorted(
         run["input"] for run in man["runs"] if run["status"] == "ok")
     err = next(run for run in man["runs"] if run["status"] == "error")
     assert err["error_type"] == "RuntimeError" and "traceback" not in err
     assert err["error"].startswith("RuntimeError: cannot open <input>") and "<uid>" in err["error"]
     ok = next(run for run in man["runs"] if run["status"] == "ok")
-    assert ok["metadata"] == {"input": "<input>", "n": 1}
+    assert ok["metadata"] == {"task": "total", "fast": True}  # "input" is not in the allowlist
+    assert ok["redacted_fields"] == 1 and ok["output_path"] == "seg.nii.gz"
+
+
+# --- 8) allowlist for structured exports
+def test_export_allowlist_keeps_only_authorized_fields(tmp_path):
+    from medimg_kaggle.qa import export
+
+    out = tmp_path / "out" / "file-abc"
+    (out / "sub").mkdir(parents=True)
+    ds = tmp_path / "input" / "ds"
+    inp = ds / "SYNTH-PATIENT-42_case" / "IM0001.dcm"
+    uid = "1.2.840.113619.2.55.3.604688119.971.1"
+    raw = {
+        "segmentation_path": str(out / "sub" / "seg.nii.gz"),       # authorized output path
+        "voxel_volume_mm3": 1.5,
+        "volumes_cm3": {"liver": 1500.0, uid: 1.0, "bad/key": 2.0},  # UID / path-like keys dropped
+        "metadata": {"task": uid, "fast": True, "device": "/mnt/otro/paciente.dcm",
+                     "upstream": "https://github.com/wasserth/TotalSegmentator", "input": str(inp)},
+        "patient_name": "SYNTH^PATIENT",                             # unauthorized key
+    }
+    clean, redacted = export.export_structured(
+        raw, export.schema_for(module_id="tc_organ_volumes"), output_dir=out,
+        replacements={str(inp): "<input>"})
+    assert clean == {
+        "segmentation_path": "sub/seg.nii.gz",
+        "voxel_volume_mm3": 1.5,
+        "volumes_cm3": {"liver": 1500.0},
+        "metadata": {"task": export.REDACTED, "fast": True, "device": export.REDACTED,
+                     "upstream": "https://github.com/wasserth/TotalSegmentator"},
+    }
+    assert redacted == 6  # 2 map keys + task + device + metadata.input + patient_name
+    dumped = json.dumps(clean)
+    for leak in (uid, "1.2.840", "/mnt/otro", "paciente", str(tmp_path), "SYNTH", "IM0001"):
+        assert leak not in dumped, leak
+    # A path outside the case folder is redacted, even inside the outputs root.
+    assert export.export_output_path(tmp_path / "out" / "other" / "x.nii.gz", out) == (export.REDACTED, 1)
+    assert export.export_output_path("/mnt/otro/paciente.dcm", out) == (export.REDACTED, 1)
+    assert export.export_output_path(out / "seg.nii.gz", out) == ("seg.nii.gz", 0)
+    # Unknown module/adapter: nothing passes.
+    assert export.export_structured({"a": 1}, export.schema_for(module_id="nope")) == ({}, 1)
+    # Free text keeps generated messages but scrubs UIDs and absolute paths.
+    text, n = export.export_structured({"issues": [f"bad {uid} at /mnt/otro/paciente.dcm"]},
+                                       export.schema_for(module_id="common_report_qa"))
+    assert text == {"issues": ["bad <uid> at <path>"]} and n == 0
+
+
+def test_export_allowlist_covers_real_module_outputs():
+    from medimg_kaggle.qa import export
+
+    for result, mid in ((prior_comparison.compare(CURRENT, PRIOR), "common_prior_comparison"),
+                        (license_audit.run(None), "common_license_audit")):
+        clean, redacted = export.export_structured(result, export.schema_for(module_id=mid))
+        assert redacted == 0, mid
+        assert clean == json.loads(json.dumps(result)), mid
+
+
+def test_prior_comparison_does_not_export_finding_ids():
+    cur = {**CURRENT, "findings": [{"id": "SYNTH-LESION-ACC123", "label": "nodule", "size_mm": 6.0},
+                                   {"id": "1.2.840.113619.2.55.3.1", "label": "mass", "size_mm": 4.0}]}
+    pri = {**PRIOR, "findings": [{"id": "SYNTH-LESION-ACC123", "label": "nodule", "size_mm": 5.0}]}
+    r = prior_comparison.compare(cur, pri)
+    dumped = json.dumps(r)
+    assert "SYNTH-LESION" not in dumped and "ACC123" not in dumped and "1.2.840" not in dumped
+    ids = {f["id"] for f in r["findings"]}
+    assert all(i.startswith("fd-") for i in ids) and _fd("SYNTH-LESION-ACC123") in ids
+    assert _by(r["findings"], id=_fd("SYNTH-LESION-ACC123"))[0]["matched_by"] == "id"
+
+
+
+def test_export_allowlist_covers_technical_qa(tmp_path, monkeypatch):
+    from medimg_kaggle.qa import export, technical_qa
+
+    monkeypatch.setenv("MEDIMG_PSEUDO_KEY", "k")
+    _dcm(tmp_path / "s" / "a.dcm", StudyInstanceUID="1.2.3.2", SeriesInstanceUID="1.2.3.2.1", PatientID="P1",
+         Modality="CT", SeriesDescription="TORAX", SeriesNumber=2)
+    result = technical_qa.run(tmp_path / "s", order={"modality": "MR"})
+    clean, redacted = export.export_structured(result, export.schema_for(module_id="common_technical_qa"))
+    assert redacted == 0 and clean == json.loads(json.dumps(result))

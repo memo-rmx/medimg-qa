@@ -29,18 +29,24 @@ El bloque `identity` que devuelve `common_technical_qa` se puede pasar directame
 
 Ningún módulo exporta en claro StudyInstanceUID, SeriesInstanceUID, SOPInstanceUID, PatientID ni rutas de archivo: los resultados (JSON, manifest) llevan `contract.pseudonymize(valor, prefijo)`.
 
-- Formato `<prefijo>-<HMAC-SHA256 truncado>`. Prefijos: `pt` (paciente), `st` (estudio), `se` (serie) y `file` (ruta relativa al estudio).
+- Formato `<prefijo>-<HMAC-SHA256 truncado>`. Prefijos: `pt` (paciente), `st` (estudio), `se` (serie), `file` (ruta relativa al estudio o al dataset) y `fd` (id de hallazgo).
 - Clave: la variable de entorno `MEDIMG_PSEUDO_KEY`. Con ella, los seudónimos son estables entre ejecuciones (necesario para enlazar estudio actual y previo). Sin ella se usa una clave efímera por proceso: los seudónimos son coherentes dentro de una ejecución pero no se pueden enlazar entre ejecuciones. El resultado indica el modo en `pseudonymization.key` (`env` o `ephemeral`).
 - La clave es un secreto: **nunca** se guarda en el repositorio.
 - Los textos de `issues` no citan identificadores.
 
-### Manifest del runner de Kaggle
+### Manifest del runner de Kaggle (allowlist)
 
 `kaggle/runner_template.py` aplica lo mismo al `manifest.json`:
 
-- Cada caso se identifica con `contract.case_pseudo_id(ruta relativa al dataset)` (`file-<HMAC>`). Ese valor va en `runs[].input` y es también el nombre de la carpeta de salida del caso (`runs[].output_dir`). Nunca se exportan la ruta original, el nombre de la carpeta ni el del archivo.
-- Los errores se exportan solo como tipo de excepción + mensaje saneado (`runs[].error_type` y `runs[].error = "Tipo: mensaje"`); **no** se exporta el traceback. `contract.scrub_text` reemplaza en el mensaje la ruta del input (absoluta o relativa), sus componentes y stems (`<input>`), el directorio del dataset (`<dataset>`), cualquier otra ruta absoluta (`<path>`) y cualquier token con forma de UID (`<uid>`).
-- Los resultados (`metadata`, `output_path`) pasan por `contract.scrub_obj` para ocultar rutas del input.
+- **Casos.** Cada caso se identifica con `contract.case_pseudo_id(ruta relativa al dataset)` (`file-<HMAC>`). Ese valor va en `runs[].input` y es también el nombre de la carpeta de salida del caso. `runs[].output_dir` es ese mismo nombre, relativo a `/kaggle/working/outputs`. Nunca se exportan la ruta original, el nombre de la carpeta ni el del archivo.
+- **Resultados = allowlist.** El resultado de cada módulo (`metadata`) y la `metadata` de cada adaptador pasan por `export.export_structured(valor, export.schema_for(module_id=… | model_id=…), output_dir=carpeta_del_caso, replacements=…)` (`src/medimg_kaggle/qa/export.py`). Solo sobreviven los campos declarados en `export.MODULE_SCHEMAS` / `export.ADAPTER_SCHEMAS`:
+  - una clave no declarada se **elimina**; un valor que no pasa su validador se sustituye por `"<redacted>"`; ambos se cuentan en `runs[].redacted_fields` (un número, sin nombres de clave);
+  - validadores: `NUM`, `BOOL`, `enum(...)`, `TOKEN` (texto corto `[A-Za-z0-9 _.+-]`, sin rutas ni UIDs), `PSEUDO` (`pt-|st-|se-|file-|fd-…`), `URL` (`http(s)://`), `DATE` (`AAAA-MM-DD`), `TEXT` (mensajes generados por el código, ≤ 500 caracteres) y `OUT_PATH`; contenedores `Obj({...})`, `ListOf(...)` y `MapOf(...)` (claves de nombre que deben ser `TOKEN`);
+  - **rutas**: solo `OUT_PATH`, y solo si apuntan dentro de la carpeta de salida del caso; se exportan **relativas a ella** (`runs[].output_path` también). Cualquier otra ruta (del input, de otro caso, `/mnt/…`) queda `"<redacted>"`;
+  - todo string que sobrevive pasa además por el saneo genérico (`contract.scrub_text`: rutas absolutas → `<path>`, UIDs → `<uid>`, nombres/rutas del input → `<input>`);
+  - un módulo o adaptador sin esquema declarado no exporta nada (`export.EMPTY_SCHEMA`). **Un módulo nuevo debe añadir su esquema** en `MODULE_SCHEMAS`.
+- **Errores.** `contract.error_fields(exc, contract.input_replacements(input, dataset))` devuelve `{"status": "error", "error_type": "Tipo", "error": "Tipo: mensaje saneado"}`; **no** se exporta el traceback. El mensaje pasa por `contract.scrub_text`: ruta del input (absoluta o relativa), sus componentes y stems (`<input>`), el directorio del dataset (`<dataset>`), cualquier otra ruta absoluta (`<path>`) y cualquier token con forma de UID (`<uid>`).
+- **Hallazgos de `common_prior_comparison`.** Los `id` de hallazgo vienen del input y se exportan solo como `contract.pseudonymize(id, "fd")`.
 
 ## 3. Licencias de pesos (bloqueo real)
 
@@ -73,5 +79,6 @@ Dónde se aplica el bloqueo (no basta con reportarlo):
 1. Declarar sus modelos en `models/modules.yaml`. El bloqueo de licencias se aplica solo, vía `run_module`.
 2. Para cada modelo nuevo del catálogo, registrar `license_source(s)` y `license_verified`, y marcar `non_commercial`/`gated`/`default_enabled: false` cuando corresponda.
 3. Si exporta datos derivados de DICOM: pseudonimizar con `contract.pseudonymize` y devolver un bloque `identity`.
-4. Si compara estudios: usar `contract.check_same_subject` (o `prior_comparison.compare`).
-5. Pruebas solo con datos sintéticos y mocks: sin pesos reales ni red.
+4. Declarar el esquema de su resultado en `export.MODULE_SCHEMAS` (si no, el manifest no exporta nada de él).
+5. Si compara estudios: usar `contract.check_same_subject` (o `prior_comparison.compare`).
+6. Pruebas solo con datos sintéticos y mocks: sin pesos reales ni red.

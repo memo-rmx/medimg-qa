@@ -12,8 +12,11 @@ writes outputs plus a manifest.json under /kaggle/working/outputs.
 Common contract (docs/contrato_comun.md): the manifest never carries original
 file/folder names or paths. Each case is identified by
 ``contract.case_pseudo_id(<path relative to the dataset>)`` (``file-<hmac>``),
-which is also the name of its output folder, and errors are exported only as
-exception type + scrubbed message (no traceback).
+which is also the name of its output folder (``output_dir`` is relative to the
+outputs root). Module/adapter results go through the allowlist in
+``medimg_kaggle.qa.export`` (unauthorized fields dropped or ``<redacted>``,
+counted in ``redacted_fields``; output paths relative to the case folder), and
+errors are exported only as exception type + scrubbed message (no traceback).
 """
 
 from __future__ import annotations
@@ -120,7 +123,7 @@ def main() -> int:
         import subprocess
         subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", *reqs])
     from medimg_kaggle.adapters import get_adapter
-    from medimg_kaggle.qa import contract
+    from medimg_kaggle.qa import contract, export
 
     dataset_dir = KAGGLE_INPUT_ROOT / DATASET_SLUG
     if not dataset_dir.exists():
@@ -155,7 +158,8 @@ def main() -> int:
         case_output_dir = KAGGLE_OUTPUT_ROOT / case_id
         hide = contract.input_replacements(input_path, dataset_dir)  # for free text (errors)
         hide_paths = contract.input_replacements(input_path, dataset_dir, stems=False)  # for results
-        entry = {"input": case_id, "output_dir": str(case_output_dir)}
+        # output_dir is relative to the outputs root (== case_id): no file-system paths in the manifest.
+        entry = {"input": case_id, "output_dir": case_id}
         try:
             if MODULE_ID:
                 dom = domain_for_modality(input_modality(input_path))
@@ -168,24 +172,33 @@ def main() -> int:
                 sidecar = input_path.parent / (input_path.name.split(".")[0] + ".order.json")
                 order = json.loads(sidecar.read_text()) if sidecar.exists() else None
                 entry["order_provided"] = order is not None
-                entry["metadata"] = contract.scrub_obj(run_module(
+                result = run_module(
                     MODULE_ID, input_path, output_dir=case_output_dir, order=order,
                     allow_non_commercial=_truthy(ALLOW_NON_COMMERCIAL), allow_gated=_truthy(ALLOW_GATED),
                     enable_models=[m.strip() for m in ENABLE_MODELS.split(",") if m.strip()],
-                ), hide_paths)
+                )
+                # Allowlist: only fields declared in export.MODULE_SCHEMAS survive.
+                entry["metadata"], redacted = export.export_structured(
+                    result, export.schema_for(module_id=MODULE_ID),
+                    output_dir=case_output_dir, replacements=hide_paths)
+                entry["redacted_fields"] = redacted
                 entry["status"] = "ok"
             else:
                 result = adapter.run(input_path, case_output_dir)
                 entry["status"] = "ok"
-                entry["output_path"] = contract.scrub_text(result.output_path, hide_paths, generic=False)
-                entry["metadata"] = contract.scrub_obj(result.metadata, hide_paths)
+                entry["output_path"], redacted_path = export.export_output_path(
+                    result.output_path, case_output_dir, hide_paths)
+                entry["metadata"], redacted = export.export_structured(
+                    result.metadata, export.schema_for(model_id=MODEL_ID),
+                    output_dir=case_output_dir, replacements=hide_paths)
+                entry["redacted_fields"] = redacted + redacted_path
         except Exception as exc:  # noqa: BLE001 - record and continue to next case
             # Only the exception type + a scrubbed message leave the kernel:
             # no traceback, no input paths/names, no file-system paths, no UIDs.
-            err = contract.describe_exception(exc, hide)
-            entry["status"] = "error"
-            entry["error_type"] = err["type"]
-            entry["error"] = f"{err['type']}: {err['message']}"
+            entry.pop("metadata", None)
+            entry.pop("output_path", None)
+            entry.pop("redacted_fields", None)
+            entry.update(contract.error_fields(exc, hide))
             print(f"error processing {case_id}: {entry['error']}", file=sys.stderr)
         manifest["runs"].append(entry)
 

@@ -19,8 +19,9 @@ Three rules every module follows:
    pseudonyms across runs, e.g. to link current/prior studies); without it an
    ephemeral per-process key is used (consistent within one run, unlinkable
    across runs). Free text that may quote inputs (error messages, logs) goes
-   through :func:`scrub_text` first, and per-case ids come from
-   :func:`case_pseudo_id`.
+   through :func:`scrub_text` first (errors: :func:`error_fields`), and
+   per-case ids come from :func:`case_pseudo_id`. Structured results are
+   exported through the allowlist in :mod:`medimg_kaggle.qa.export`.
 
 3. **Licenses** - before a module touches a model, it goes through
    :func:`medimg_kaggle.qa.license_audit.ensure_model_allowed` (wired into
@@ -46,9 +47,9 @@ PSEUDO_KEY_ENV = "MEDIMG_PSEUDO_KEY"
 _RAW_UID_RE = re.compile(r"^\d+(\.\d+)+$")
 _EPHEMERAL_KEY = secrets.token_bytes(32)
 # Absolute paths (POSIX, home-relative, Windows drive/UNC) inside free text.
-_ABS_PATH_RE = re.compile(r"(?<![\w.~-])(?:[A-Za-z]:[\\/]|\\\\|~?/)[^\s'\"<>|,;:()\[\]{}]*")
+_ABS_PATH_RE = re.compile(r"(?<![\w.~:/\\-])(?:[A-Za-z]:[\\/]|\\\\|~?/)[^\s'\"<>|,;:()\[\]{}]+")
 # UID-shaped tokens (three or more dot-separated numbers) inside free text.
-_UID_IN_TEXT_RE = re.compile(r"(?<![\w.])\d+(?:\.\d+){2,}(?!\w)")
+UID_IN_TEXT_RE = re.compile(r"(?<![\w.])\d+(?:\.\d+){2,}(?!\w)")
 PATH_PLACEHOLDER = "<path>"
 UID_PLACEHOLDER = "<uid>"
 
@@ -137,7 +138,7 @@ def scrub_text(text: Any, replacements: Mapping[str, str] | None = None, *, gene
         text = pattern.sub(lambda m: replacements[m.group(0)], text)  # type: ignore[index]
     if generic:
         text = _ABS_PATH_RE.sub(PATH_PLACEHOLDER, text)
-        text = _UID_IN_TEXT_RE.sub(UID_PLACEHOLDER, text)
+        text = UID_IN_TEXT_RE.sub(UID_PLACEHOLDER, text)
     return text
 
 
@@ -158,6 +159,16 @@ def scrub_obj(obj: Any, replacements: Mapping[str, str] | None = None, *, generi
 def describe_exception(exc: BaseException, replacements: Mapping[str, str] | None = None) -> dict[str, str]:
     """Exportable view of an exception: its type name and a scrubbed message (no traceback)."""
     return {"type": type(exc).__name__, "message": scrub_text(exc, replacements)}
+
+
+def error_fields(exc: BaseException, replacements: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Manifest fields for a failed case: ``{"status": "error", "error_type", "error"}``.
+
+    ``error`` is ``"<Type>: <scrubbed message>"``; no traceback is ever exported.
+    Shared by the Kaggle runner and any other exporter of errors.
+    """
+    err = describe_exception(exc, replacements)
+    return {"status": "error", "error_type": err["type"], "error": f"{err['type']}: {err['message']}"}
 
 
 # ------------------------------------------------------------------ identity
@@ -222,6 +233,8 @@ __all__ = [
     "scrub_text",
     "scrub_obj",
     "describe_exception",
+    "error_fields",
+    "UID_IN_TEXT_RE",
     "looks_like_raw_uid",
     "extract_identity",
     "check_same_subject",
