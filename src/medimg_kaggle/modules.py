@@ -78,7 +78,24 @@ def _run_rx_chest(study_path: Path, **opts: Any) -> dict[str, Any]:
 def _run_common_technical_qa(study_path: Path, **opts: Any) -> dict[str, Any]:
     from .qa import technical_qa
 
-    return technical_qa.run(study_path, order=opts.get("order"))
+    return technical_qa.run(study_path, order=opts.get("order"), max_files=opts.get("max_files"))
+
+
+def _run_common_prior_comparison(study_path: Path, **opts: Any) -> dict[str, Any]:
+    from .qa import prior_comparison
+
+    thresholds = {k: v for k, v in opts.items() if k in prior_comparison.DEFAULTS}
+    return prior_comparison.run(study_path, prior=opts.get("prior"), **thresholds)
+
+
+def _run_common_license_audit(study_path: Path | None = None, **opts: Any) -> dict[str, Any]:
+    """Audit the whole catalog; ``study_path`` may point to a catalog dir (else the default)."""
+    from .qa import license_audit
+
+    catalog = opts.get("catalog_path")
+    if catalog is None and study_path is not None and Path(study_path).exists():
+        catalog = study_path
+    return license_audit.run(catalog)
 
 
 def _run_common_report_qa(study_path: Path, **opts: Any) -> dict[str, Any]:
@@ -113,7 +130,13 @@ _IMPLEMENTATIONS: dict[str, Callable[..., dict[str, Any]]] = {
     "mg_density": _run_mg("run_density"),
     "mg_mass_calc": _run_mg("run_mass_calc"),
     "mg_prior_comparison": _run_mg("run_prior_comparison"),
+    "common_prior_comparison": _run_common_prior_comparison,
+    "common_license_audit": _run_common_license_audit,
 }
+
+
+#: Keyword options consumed by the license gate (never forwarded to modules).
+LICENSE_OPT_KEYS = ("allow_non_commercial", "allow_gated", "enable_models")
 
 
 def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str, Any]:
@@ -121,7 +144,10 @@ def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str,
 
     ``study_path`` is a NIfTI/DICOM path for image-based modules, or a text
     file path for ``common_report_qa``. Raises ModuleError for unknown ids,
-    NotImplementedError for cataloged-but-unimplemented (stub) modules.
+    NotImplementedError for cataloged-but-unimplemented (stub) modules and
+    ``qa.license_audit.LicenseError`` when a model the module depends on is
+    blocked by the license gate (pass ``allow_non_commercial`` /
+    ``allow_gated`` / ``enable_models`` to opt in explicitly).
     """
     entry = get_module(module_id)  # raises ModuleError if unknown
     impl = _IMPLEMENTATIONS.get(module_id)
@@ -133,6 +159,13 @@ def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str,
             f"TODO: implement it using candidate models: {', '.join(models) if models else 'n/a'}\n"
             f"See models/modules.yaml and models/catalog/ for details."
         )
+    # Common contract: license gate BEFORE touching any model. Raises
+    # LicenseError for non_commercial / gated / default_enabled:false models
+    # unless explicitly opted in (kwargs or MEDIMG_ALLOW_* / MEDIMG_ENABLE_MODELS).
+    from .qa.license_audit import ensure_module_allowed
+
+    license_opts = {k: opts.pop(k) for k in LICENSE_OPT_KEYS if k in opts}
+    ensure_module_allowed(entry, **license_opts)
     return impl(Path(study_path), **opts)
 
 
@@ -148,4 +181,5 @@ __all__ = [
     "get_module",
     "run_module",
     "registered_implementations",
+    "LICENSE_OPT_KEYS",
 ]

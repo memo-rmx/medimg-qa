@@ -7,12 +7,12 @@ by a qualified radiologist. Inputs must be de-identified.
 from __future__ import annotations
 
 import json
-import re
 import tempfile
 from pathlib import Path
 from typing import Any
 
 from ..pseudonym import pseudonymization_info
+from . import contract
 
 #: Options consumed here that must not be forwarded to adapters.
 _RUNNER_OPTS = ("order",)
@@ -128,37 +128,29 @@ def compare_density(current: dict[str, Any] | None, prior: dict[str, Any] | None
             "change": "increased" if delta > 0 else "decreased" if delta < 0 else "unchanged", "delta": delta}
 
 
-#: Same identity keys as the common contract (qa/contract.py on the common branch).
-IDENTITY_KEYS = ("patient_pseudo_id", "study_pseudo_id")
-_RAW_UID_RE = re.compile(r"^\d+(\.\d+)+$")
+IDENTITY_KEYS = contract.IDENTITY_KEYS
 
 
-def _identity_of(part: dict[str, Any], label: str) -> tuple[tuple[str, str], str | None]:
-    """Validated ``identity`` block of one result (+ the key fingerprint, if any)."""
+def _identity_of(part: dict[str, Any], label: str) -> tuple[tuple[str | None, ...], str | None]:
+    """``contract.extract_identity`` of one result (+ the key fingerprint, if any)."""
     from .mg_common import PatientMismatchError
 
-    block = part.get("identity")
-    if not isinstance(block, dict):
+    if not isinstance(part.get("identity"), dict):
         raise PatientMismatchError(
             f"{label} result has no identity block (patient_pseudo_id/study_pseudo_id): "
             "cannot verify it is the same patient"
         )
-    values = []
-    for key in IDENTITY_KEYS:
-        value = block.get(key)
-        if value is None or str(value).strip() == "":
-            raise PatientMismatchError(f"{label} identity.{key} is missing: cannot verify it is the same patient")
-        value = str(value).strip()
-        if _RAW_UID_RE.match(value):
-            raise PatientMismatchError(f"{label} identity.{key} looks like a raw DICOM UID; pseudonymize it before export")
-        values.append(value)
+    try:
+        ident = contract.extract_identity(part)
+    except contract.IdentityError as exc:
+        raise PatientMismatchError(f"{label}: {exc}") from exc
     pseudo = part.get("pseudonymization")
     key_id = pseudo.get("key_id") if isinstance(pseudo, dict) else None
-    return (values[0], values[1]), key_id or None
+    return tuple(ident[k] for k in IDENTITY_KEYS), key_id or None
 
 
 def _identity(summary: dict[str, Any], label: str) -> dict[str, Any]:
-    """Identity of a summary; mass_calc and density parts must agree."""
+    """Identity of a summary; mass_calc and density parts must agree (MG-specific check)."""
     from .mg_common import PatientMismatchError
 
     parts = [p for p in (summary.get("mass_calc"), summary.get("density")) if p]
@@ -175,34 +167,25 @@ def _identity(summary: dict[str, Any], label: str) -> dict[str, Any]:
 
 
 def check_same_patient(current: dict[str, Any], prior: dict[str, Any]) -> dict[str, Any]:
-    """Identity contract for a current/prior pair (stricter than 'unverified').
+    """``contract.check_same_subject`` plus the MG-specific key check.
 
-    Raises PatientMismatchError unless both sides carry patient_pseudo_id and
-    study_pseudo_id, the patient matches and the studies differ. Returns the
-    ``identity`` block of the comparison with ``status: "verified"``.
+    Rejects (PatientMismatchError, also an ``IdentityError``) a missing
+    patient_pseudo_id/study_pseudo_id on either side, raw UIDs, different
+    patients, the same study, and pseudonyms made with different keys
+    (``key_id``). Returns the contract's ``{"status": "verified", ...}``.
     """
     from .mg_common import PatientMismatchError
 
-    cur = current.get("identity", current)
-    pri = prior.get("identity", prior)
-    for label, ident in (("current", cur), ("prior", pri)):
-        _identity_of({"identity": ident}, label)
     ck, pk = current.get("key_id"), prior.get("key_id")
     if ck and pk and ck != pk:
         raise PatientMismatchError(
             "current and prior pseudonyms were made with different keys; set the same "
             "MEDIMG_PSEUDO_KEY for both runs to compare them"
         )
-    if cur["patient_pseudo_id"] != pri["patient_pseudo_id"]:
-        raise PatientMismatchError("prior study belongs to a different patient (patient_pseudo_id mismatch)")
-    if cur["study_pseudo_id"] == pri["study_pseudo_id"]:
-        raise PatientMismatchError("prior is the same study as the current one (study_pseudo_id match)")
-    return {
-        "status": "verified",
-        "patient_pseudo_id": cur["patient_pseudo_id"],
-        "study_pseudo_id": cur["study_pseudo_id"],
-        "prior_study_pseudo_id": pri["study_pseudo_id"],
-    }
+    try:
+        return contract.check_same_subject(current, prior)
+    except contract.IdentityError as exc:
+        raise PatientMismatchError(str(exc)) from exc
 
 
 def _summary_from_json(path: Path) -> dict[str, Any]:
@@ -285,10 +268,7 @@ def run_prior_comparison(study_path: Path | str, **opts: Any) -> dict[str, Any]:
         "matches": matches,
         "density": density,
         "issues": issues,
-        "identity": {k: identity[k] for k in IDENTITY_KEYS},
-        "prior_identity": {"patient_pseudo_id": identity["patient_pseudo_id"],
-                           "study_pseudo_id": identity["prior_study_pseudo_id"]},
-        "identity_status": identity["status"],
+        "identity": identity,  # contract.check_same_subject block (status: verified)
         "pseudonymization": cur_id["pseudonymization"] or pri_id["pseudonymization"] or pseudonymization_info(),
         "note": "Matching uses normalized positions without registration; radiologist review required.",
     }

@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
+from .contract import IdentityError
 from ..pseudonym import PREFIXES, pseudonymization_info, pseudonymize
 
 #: The four standard screening views, in the order the NYU density model expects.
@@ -44,7 +45,7 @@ class MgInputError(ValueError):
     """Raised when a mammography study is missing views, mixed or ambiguous."""
 
 
-class PatientMismatchError(MgInputError):
+class PatientMismatchError(MgInputError, IdentityError):
     """Raised when two studies that must belong to one patient do not (or cannot be verified)."""
 
 
