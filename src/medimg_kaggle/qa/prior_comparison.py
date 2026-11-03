@@ -10,6 +10,7 @@ Modality modules (e.g. TC lung nodules, MG prior comparison) can call
 Study format (dict, or a path to a JSON file holding it)::
 
     {
+      "identity": {"patient_pseudo_id": "pt-..", "study_pseudo_id": "st-.."},  # contract, see qa/contract.py
       "study_date": "2025-01-31",          # optional, ISO date or DICOM YYYYMMDD
       "modality": "CT", "body_part": "CHEST",  # optional, checked for consistency
       "findings": [                        # optional
@@ -18,6 +19,12 @@ Study format (dict, or a path to a JSON file holding it)::
       ],
       "measurements": {"liver_cm3": 1500.0}  # optional, name -> number
     }
+
+Identity contract (:mod:`medimg_kaggle.qa.contract`): studies of different
+patients, or a prior that is the same study, are rejected with
+``IdentityError``; ids shaped like raw DICOM UIDs are rejected as not
+pseudonymized; a missing patient id on either side yields
+``identity.status == "unverified"`` plus an issue.
 
 Findings are matched by ``id`` first, then by ``label`` + ``location``, then
 (when both have ``centroid_mm``) by nearest centroid of the same label within
@@ -35,6 +42,8 @@ import math
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+
+from .contract import IdentityError, check_same_subject
 
 DEFAULTS = {
     "size_rel_threshold": 0.20,
@@ -164,7 +173,14 @@ def compare(
         raise TypeError(f"unknown threshold option(s): {sorted(unknown)}")
     th = {**DEFAULTS, **{k: float(v) for k, v in thresholds.items()}}
     cur, pri = load_study(current), load_study(prior)
+    identity = check_same_subject(cur, pri)  # raises IdentityError on different patients
     issues: list[str] = []
+    if identity["status"] == "unverified":
+        issues.append(
+            "identity unverified: patient_pseudo_id missing in "
+            + " and ".join(identity["missing_patient_id"])
+            + "; cannot confirm current and prior are the same patient"
+        )
 
     cur_date, pri_date = _parse_date(cur.get("study_date")), _parse_date(pri.get("study_date"))
     interval_days = (cur_date - pri_date).days if cur_date and pri_date else None
@@ -217,6 +233,7 @@ def compare(
             issues.append(f"finding increased vs prior: {f.get('label') or '?'} ({f.get('location') or 'location n/a'})")
 
     return {
+        "identity": identity,
         "current_date": cur_date.isoformat() if cur_date else None,
         "prior_date": pri_date.isoformat() if pri_date else None,
         "interval_days": interval_days,
@@ -245,4 +262,4 @@ def run(study_path: Path | str, prior: dict[str, Any] | Path | str | None = None
     return compare(study_path, prior, **thresholds)
 
 
-__all__ = ["DEFAULTS", "load_study", "compare", "run"]
+__all__ = ["IdentityError", "DEFAULTS", "load_study", "compare", "run"]

@@ -123,12 +123,19 @@ _IMPLEMENTATIONS: dict[str, Callable[..., dict[str, Any]]] = {
 }
 
 
+#: Keyword options consumed by the license gate (never forwarded to modules).
+LICENSE_OPT_KEYS = ("allow_non_commercial", "allow_gated", "enable_models")
+
+
 def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str, Any]:
     """Run a QA module by id.
 
     ``study_path`` is a NIfTI/DICOM path for image-based modules, or a text
     file path for ``common_report_qa``. Raises ModuleError for unknown ids,
-    NotImplementedError for cataloged-but-unimplemented (stub) modules.
+    NotImplementedError for cataloged-but-unimplemented (stub) modules and
+    ``qa.license_audit.LicenseError`` when a model the module depends on is
+    blocked by the license gate (pass ``allow_non_commercial`` /
+    ``allow_gated`` / ``enable_models`` to opt in explicitly).
     """
     entry = get_module(module_id)  # raises ModuleError if unknown
     impl = _IMPLEMENTATIONS.get(module_id)
@@ -140,6 +147,13 @@ def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str,
             f"TODO: implement it using candidate models: {', '.join(models) if models else 'n/a'}\n"
             f"See models/modules.yaml and models/catalog/ for details."
         )
+    # Common contract: license gate BEFORE touching any model. Raises
+    # LicenseError for non_commercial / gated / default_enabled:false models
+    # unless explicitly opted in (kwargs or MEDIMG_ALLOW_* / MEDIMG_ENABLE_MODELS).
+    from .qa.license_audit import ensure_module_allowed
+
+    license_opts = {k: opts.pop(k) for k in LICENSE_OPT_KEYS if k in opts}
+    ensure_module_allowed(entry, **license_opts)
     return impl(Path(study_path), **opts)
 
 
@@ -155,4 +169,5 @@ __all__ = [
     "get_module",
     "run_module",
     "registered_implementations",
+    "LICENSE_OPT_KEYS",
 ]

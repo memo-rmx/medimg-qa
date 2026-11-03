@@ -11,17 +11,27 @@ classifies its *weight* license from the structured fields:
     but the terms must be read before any commercial/clinical use.
   - ``permissive``: only ``none`` (OSI license, no extra restriction known).
 
-Independently, an entry is ``verified`` only if it records a
-``license_source`` (URL of the LICENSE / model card the terms were read
-from). The audit reports unverified entries and inconsistencies such as a
-``none`` flag whose weight text still says "unknown"/"verify"/"confirm"
-(a permissive claim without evidence).
+Any entry may also set ``default_enabled: false`` (whatever its flags,
+``custom`` included): it is then refused too unless its id is listed in
+``enable_models`` / ``MEDIMG_ENABLE_MODELS`` (comma separated).
+``default_enabled: true`` never lifts a ``non_commercial``/``gated`` block.
+
+Independently, an entry is ``verified`` only if it records BOTH a source and
+a ``license_verified`` date (ISO ``YYYY-MM-DD``, not in the future): a URL on
+its own is not a verification. Sources are read from ``license_source``
+(string or list) and/or ``license_sources`` (list); both are merged. The
+audit also reports inconsistencies such as a ``none`` flag whose weight text
+still says "unknown"/"verify"/"confirm" (a permissive claim without evidence).
+
+This gate is part of the common contract (``qa/contract.py``): it is enforced
+by ``modules.run_module`` and by the Kaggle runner, not just reported.
 """
 
 from __future__ import annotations
 
 import os
 import re
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -35,11 +45,42 @@ class LicenseError(PermissionError):
 
 
 def _sources(entry: dict[str, Any]) -> list[str]:
-    src = entry.get("license_source")
-    if not src:
-        return []
-    items = [src] if isinstance(src, str) else list(src)
-    return [s for s in (str(x).strip() for x in items) if s.startswith(("http://", "https://"))]
+    """Merge ``license_source`` (str or list) and ``license_sources`` (list), keeping http(s) URLs."""
+    items: list[Any] = []
+    for key in ("license_source", "license_sources"):
+        src = entry.get(key)
+        if not src:
+            continue
+        items.extend([src] if isinstance(src, str) else list(src))
+    out: list[str] = []
+    for x in items:
+        u = str(x).strip()
+        if u.startswith(("http://", "https://")) and u not in out:
+            out.append(u)
+    return out
+
+
+def _verified_date(value: Any) -> date | None:
+    """Parse ``license_verified`` (YAML date or ISO string); None if absent/invalid/future."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        d = value.date()
+    elif isinstance(value, date):
+        d = value
+    else:
+        try:
+            d = datetime.strptime(str(value).strip(), "%Y-%m-%d").date()
+        except ValueError:
+            return None
+    return d if d <= date.today() else None
+
+
+def _default_enabled(entry: dict[str, Any]) -> bool:
+    value = entry.get("default_enabled", True)
+    if isinstance(value, str):
+        return value.strip().lower() not in {"false", "no", "0", "off"}
+    return bool(value)
 
 
 def classify(entry: dict[str, Any]) -> dict[str, Any]:
@@ -47,6 +88,9 @@ def classify(entry: dict[str, Any]) -> dict[str, Any]:
     flags = list(entry.get("license_flags") or [])
     weights_text = str(entry.get("license_weights", "") or "")
     sources = _sources(entry)
+    verified_on = _verified_date(entry.get("license_verified"))
+    verified = bool(sources) and verified_on is not None
+    default_enabled = _default_enabled(entry)
     restricted = [f for f in flags if f in RESTRICTED_FLAGS]
     unknown_terms = weights_text.strip().lower().startswith("unknown")
 
@@ -60,6 +104,10 @@ def classify(entry: dict[str, Any]) -> dict[str, Any]:
     issues: list[str] = []
     if not sources:
         issues.append("no license_source URL: weight license not verified against a model card/LICENSE")
+    elif verified_on is None:
+        issues.append("license_source present but license_verified (YYYY-MM-DD, not in the future) missing/invalid: not verified")
+    if not default_enabled:
+        issues.append("default_enabled: false - disabled until explicitly enabled")
     if not flags:
         issues.append("license_flags is empty")
     if "none" in flags and len(flags) > 1:
@@ -75,10 +123,11 @@ def classify(entry: dict[str, Any]) -> dict[str, Any]:
         "license_flags": flags,
         "license_weights": weights_text,
         "license_source": sources,
-        "license_verified": entry.get("license_verified"),
+        "license_verified": verified_on.isoformat() if verified_on else None,
         "status": status,
-        "verified": bool(sources),
-        "enabled_by_default": not restricted,
+        "verified": verified,
+        "default_enabled": default_enabled,
+        "enabled_by_default": default_enabled and not restricted,
         "issues": issues,
     }
 
@@ -87,17 +136,24 @@ def _env_true(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in _TRUE
 
 
+def _env_list(name: str) -> set[str]:
+    return {x.strip() for x in os.environ.get(name, "").split(",") if x.strip()}
+
+
 def ensure_model_allowed(
     model_id: str,
     allow_non_commercial: bool | None = None,
     allow_gated: bool | None = None,
+    enable_models: Iterable[str] | None = None,
     catalog_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Raise :class:`LicenseError` if ``model_id`` is restricted and not opted in.
+    """Raise :class:`LicenseError` unless ``model_id`` may run.
 
-    ``None`` for an ``allow_*`` argument means "read the env var"
-    (``MEDIMG_ALLOW_NON_COMMERCIAL`` / ``MEDIMG_ALLOW_GATED``); the default is
-    to refuse. Returns the classification dict when allowed.
+    Refused by default: ``non_commercial`` (opt in with ``allow_non_commercial``
+    / ``MEDIMG_ALLOW_NON_COMMERCIAL=1``), ``gated`` (``allow_gated`` /
+    ``MEDIMG_ALLOW_GATED=1``) and any ``default_enabled: false`` entry (list its
+    id in ``enable_models`` / ``MEDIMG_ENABLE_MODELS``). ``None`` means "read
+    the env var". Returns the classification dict when allowed.
     """
     from ..catalog import get_model
 
@@ -106,18 +162,26 @@ def ensure_model_allowed(
         allow_non_commercial = _env_true("MEDIMG_ALLOW_NON_COMMERCIAL")
     if allow_gated is None:
         allow_gated = _env_true("MEDIMG_ALLOW_GATED")
+    enabled = set(enable_models) if enable_models is not None else _env_list("MEDIMG_ENABLE_MODELS")
     blocked = []
+    if not info["default_enabled"] and model_id not in enabled:
+        blocked.append(f"default_enabled: false (enable_models=[{model_id!r}] / MEDIMG_ENABLE_MODELS={model_id})")
     if "non_commercial" in info["license_flags"] and not allow_non_commercial:
         blocked.append("non_commercial (set allow_non_commercial=True / MEDIMG_ALLOW_NON_COMMERCIAL=1)")
     if "gated" in info["license_flags"] and not allow_gated:
         blocked.append("gated (accept the upstream terms, then allow_gated=True / MEDIMG_ALLOW_GATED=1)")
     if blocked:
         raise LicenseError(
-            f"model {model_id!r} is disabled by default because its weight license is: "
+            f"model {model_id!r} is blocked by default: "
             + "; ".join(blocked)
             + f". Sources: {', '.join(info['license_source']) or 'none recorded'}"
         )
     return info
+
+
+def ensure_module_allowed(module: dict[str, Any], **license_opts: Any) -> list[dict[str, Any]]:
+    """Apply :func:`ensure_model_allowed` to every model a module entry depends on."""
+    return [ensure_model_allowed(m, **license_opts) for m in (module.get("models") or [])]
 
 
 def audit(
@@ -138,14 +202,14 @@ def audit(
     for mod in modules:
         deps = list(mod.get("models") or [])
         missing = [d for d in deps if d not in by_id]
-        restricted = [d for d in deps if d in by_id and by_id[d]["status"] == "restricted"]
+        blocked = [d for d in deps if d in by_id and not by_id[d]["enabled_by_default"]]
         module_report.append(
             {
                 "id": mod["id"],
                 "models": deps,
-                "restricted_models": restricted,
+                "blocked_models": blocked,
                 "missing_models": missing,
-                "enabled_by_default": not restricted,
+                "enabled_by_default": not blocked,
             }
         )
 
@@ -167,4 +231,4 @@ def run(catalog_path: Path | str | None = None) -> dict[str, Any]:
     return audit(catalog_path)
 
 
-__all__ = ["LicenseError", "RESTRICTED_FLAGS", "classify", "ensure_model_allowed", "audit", "run"]
+__all__ = ["LicenseError", "RESTRICTED_FLAGS", "classify", "ensure_model_allowed", "ensure_module_allowed", "audit", "run"]

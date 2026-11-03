@@ -14,6 +14,12 @@ against the order. Study-level checks:
 
 When no order is given, ``order_compared`` is False so callers can tell that
 no comparison against the order ran (the header summary is still returned).
+
+Export contract (``qa/contract.py``): StudyInstanceUID, SeriesInstanceUID,
+PatientID and file paths are **pseudonymized** before they leave this module
+(``st-``/``se-``/``pt-``/``file-`` + keyed HMAC); issue texts never quote
+them. The result carries an ``identity`` block (``patient_pseudo_id``,
+``study_pseudo_id``) usable directly by ``common_prior_comparison``.
 """
 
 from __future__ import annotations
@@ -21,6 +27,8 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 from typing import Any
+
+from .contract import pseudo_key_mode, pseudonymize
 
 
 def _str(ds: Any, *names: str) -> str | None:
@@ -52,6 +60,7 @@ def _iter_dicom_headers(study_path: Path, max_files: int | None = None):
 def _instance_record(path: Path, ds: Any) -> dict[str, Any]:
     return {
         "file": str(path),
+        "patient_id": _str(ds, "PatientID"),
         "study_uid": _str(ds, "StudyInstanceUID"),
         "series_uid": _str(ds, "SeriesInstanceUID"),
         "series_number": _str(ds, "SeriesNumber"),
@@ -107,7 +116,7 @@ def run(study_path: Path | str, order: dict[str, Any] | None = None, max_files: 
         s = series.setdefault(
             key,
             {
-                "series_uid": r["series_uid"],
+                "series_pseudo_id": pseudonymize(key, "se"),
                 "series_number": r["series_number"],
                 "series_description": r["series_description"],
                 "modality": r["modality"],
@@ -146,18 +155,37 @@ def run(study_path: Path | str, order: dict[str, Any] | None = None, max_files: 
         issues.append(f"study mixes modalities {modalities}")
 
     first = records[0]
+    base = study_path if study_path.is_dir() else study_path.parent
     lateralities = sorted({r["laterality"] for r in records if r["laterality"]})
+    patient_ids = sorted({r["patient_id"] for r in records if r["patient_id"]})
+    if len(patient_ids) > 1:
+        issues.append(f"study path mixes {len(patient_ids)} PatientIDs; expected a single patient")
+
+    def _file_pseudo(path_str: str) -> str | None:
+        p = Path(path_str)
+        try:
+            rel = p.relative_to(base)
+        except ValueError:
+            rel = p
+        return pseudonymize(rel.as_posix(), "file")
+
     return {
-        # First-instance fields kept for backward compatibility.
-        "dicom_file": first["file"],
+        # First-instance fields kept for backward compatibility (path pseudonymized).
+        "dicom_file": _file_pseudo(first["file"]),
         "modality": first["modality"],
         "body_part_examined": first["body_part"],
         "laterality": first["laterality"],
         "series_description": first["series_description"],
+        # Common identity contract (pseudonymized; None when the header is absent/ambiguous).
+        "identity": {
+            "patient_pseudo_id": pseudonymize(patient_ids[0], "pt") if len(patient_ids) == 1 else None,
+            "study_pseudo_id": pseudonymize(study_uids[0], "st") if len(study_uids) == 1 else None,
+        },
+        "pseudonymization": {"method": "hmac-sha256", "key": pseudo_key_mode()},
         # Study-wide aggregation.
         "n_instances": len(records),
         "n_series": len(series_list),
-        "study_uids": study_uids,
+        "study_pseudo_ids": [pseudonymize(u, "st") for u in study_uids],
         "modalities": modalities,
         "body_parts": sorted({r["body_part"] for r in records if r["body_part"]}),
         "lateralities": lateralities,

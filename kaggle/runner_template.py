@@ -24,6 +24,11 @@ DATASET_SLUG = os.environ.get("MEDIMG_DATASET", "REPLACE_WITH_DATASET_SLUG")
 # If set, run a QA module (models/modules.yaml) instead of a raw model adapter,
 # routing inputs by DICOM Modality and skipping mismatches.
 MODULE_ID = os.environ.get("MEDIMG_MODULE_ID", "")
+# License opt-ins (common contract). Empty = refuse non_commercial / gated /
+# default_enabled:false models. Set via generate-job --allow-* / --enable-model.
+ALLOW_NON_COMMERCIAL = os.environ.get("MEDIMG_ALLOW_NON_COMMERCIAL", "")
+ALLOW_GATED = os.environ.get("MEDIMG_ALLOW_GATED", "")
+ENABLE_MODELS = os.environ.get("MEDIMG_ENABLE_MODELS", "")
 # ---------------------------------------------------
 
 # Upstream inference deps installed at kernel start (needs enable_internet).
@@ -69,8 +74,42 @@ def input_modality(path: Path) -> str | None:
         return None
 
 
+def _truthy(value: str) -> bool:
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def license_gate() -> str | None:
+    """Apply the license gate to the configured module/model. Returns the refusal text, or None."""
+    from medimg_kaggle.qa.license_audit import LicenseError, ensure_model_allowed, ensure_module_allowed
+
+    opts = {
+        "allow_non_commercial": _truthy(ALLOW_NON_COMMERCIAL),
+        "allow_gated": _truthy(ALLOW_GATED),
+        "enable_models": [m.strip() for m in ENABLE_MODELS.split(",") if m.strip()],
+    }
+    try:
+        if MODULE_ID:
+            from medimg_kaggle.modules import get_module
+
+            ensure_module_allowed(get_module(MODULE_ID), **opts)
+        else:
+            ensure_model_allowed(MODEL_ID, **opts)
+    except LicenseError as exc:
+        return str(exc)
+    return None
+
+
 def main() -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    # License gate first: a blocked model must not even get its deps installed.
+    refusal = license_gate()
+    if refusal:
+        KAGGLE_OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
+        manifest = {"model_id": MODEL_ID, "module_id": MODULE_ID or None, "dataset": DATASET_SLUG,
+                    "status": "blocked_by_license", "reason": refusal, "runs": []}
+        (KAGGLE_OUTPUT_ROOT / "manifest.json").write_text(json.dumps(manifest, indent=2))
+        print(f"license gate refused this job: {refusal}", file=sys.stderr)
+        return 4  # 4 = blocked by the license gate
     reqs = PIP_REQUIREMENTS.get(MODULE_ID or MODEL_ID, [])
     if reqs and os.environ.get("MEDIMG_SKIP_PIP") != "1":
         import subprocess
@@ -119,7 +158,11 @@ def main() -> int:
                 sidecar = input_path.parent / (input_path.name.split(".")[0] + ".order.json")
                 order = json.loads(sidecar.read_text()) if sidecar.exists() else None
                 entry["order_provided"] = order is not None
-                entry["metadata"] = run_module(MODULE_ID, input_path, output_dir=case_output_dir, order=order)
+                entry["metadata"] = run_module(
+                    MODULE_ID, input_path, output_dir=case_output_dir, order=order,
+                    allow_non_commercial=_truthy(ALLOW_NON_COMMERCIAL), allow_gated=_truthy(ALLOW_GATED),
+                    enable_models=[m.strip() for m in ENABLE_MODELS.split(",") if m.strip()],
+                )
                 entry["status"] = "ok"
             else:
                 result = adapter.run(input_path, case_output_dir)

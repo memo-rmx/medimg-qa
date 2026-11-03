@@ -6,9 +6,11 @@
 # guess. Always re-verify licenses before any commercial or clinical use.
 # license_flags: non_commercial | gated | custom | none (none = permissive
 # OSI license such as Apache-2.0/MIT/BSD with no extra restriction known).
-# license_source: URL(s) of the upstream LICENSE / model card the weight terms
-# were read from. license_verified: date of that check (YYYY-MM-DD). Entries
-# without license_source are reported as unverified by `common_license_audit`.
+# license_source / license_sources: URL(s) of the upstream LICENSE / model card
+# the weight terms were read from. license_verified: date of that check
+# (YYYY-MM-DD); a URL without a valid date is NOT verified. default_enabled:
+# false (any entry) disables a model until explicitly enabled. See
+# docs/contrato_comun.md (common contract enforced by run_module and the runner).
 # Note (2026-11-03): huggingface.co was not reachable from the verification
 # environment, so terms were read from the upstream GitHub LICENSE/README
 # files (which link the HF cards); re-check the HF card before use.

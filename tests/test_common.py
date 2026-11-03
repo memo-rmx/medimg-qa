@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # --------------------------------------------------------------- prior comparison
 PRIOR = {
+    "identity": {"patient_pseudo_id": "pt-synthetic01", "study_pseudo_id": "st-prior01"},
     "study_date": "2025-01-01",
     "modality": "CT",
     "findings": [
@@ -29,6 +30,7 @@ PRIOR = {
     "measurements": {"liver_cm3": 1500.0, "spleen_cm3": 200.0},
 }
 CURRENT = {
+    "identity": {"patient_pseudo_id": "pt-synthetic01", "study_pseudo_id": "st-current01"},
     "study_date": "2025-07-01",
     "modality": "CT",
     "findings": [
@@ -57,6 +59,7 @@ def test_prior_comparison_classifies_findings():
     assert _by(f, location="LM")[0]["status"] == "new"
     assert _by(f, label="effusion")[0]["status"] == "resolved"
     assert r["interval_days"] == 181
+    assert r["identity"]["status"] == "verified"
     assert r["summary"] == {"increased": 1, "stable": 2, "new": 1, "resolved": 1}
     assert r["measurements"]["liver_cm3"]["status"] == "stable"
     assert r["measurements"]["spleen_cm3"]["status"] == "increased"
@@ -166,7 +169,7 @@ def test_technical_qa_without_order_reports_consistency(tmp_path):
 # --------------------------------------------------------------- license audit
 def test_classify_and_hedged_permissive_claim():
     ok = license_audit.classify({"id": "a", "license_flags": ["none"], "license_weights": "Apache-2.0",
-                                 "license_source": ["https://example.org/LICENSE"]})
+                                 "license_source": ["https://example.org/LICENSE"], "license_verified": "2026-01-01"})
     assert ok["status"] == "permissive" and ok["verified"] and ok["issues"] == []
     hedged = license_audit.classify({"id": "b", "license_flags": ["none"], "license_weights": "Apache-2.0 (confirm bundle)"})
     assert not hedged["verified"]
@@ -200,8 +203,8 @@ def test_license_audit_whole_catalog():
     assert mods["common_license_audit"]["enabled_by_default"] is True
     # Every restricted dependency is surfaced at module level.
     for m in r["modules"]:
-        for dep in m["restricted_models"]:
-            assert ids[dep]["status"] == "restricted" and not m["enabled_by_default"]
+        for dep in m["blocked_models"]:
+            assert not ids[dep]["enabled_by_default"] and not m["enabled_by_default"]
 
 
 def test_common_catalog_entries_are_verified():
@@ -219,3 +222,229 @@ def test_common_modules_registered_as_implemented():
     for mid in ("common_prior_comparison", "common_license_audit", "common_technical_qa"):
         assert get_module(mid)["status"] == "implemented"
         assert mid in registered_implementations()
+
+
+# =============================================================== common contract (review fixes)
+from medimg_kaggle.qa import contract  # noqa: E402
+from medimg_kaggle.qa.contract import IdentityError  # noqa: E402
+
+
+def _study(patient=None, study=None, **extra):
+    ident = {k: v for k, v in (("patient_pseudo_id", patient), ("study_pseudo_id", study)) if v is not None}
+    return {"identity": ident, **extra} if ident else dict(extra)
+
+
+# --- 1) identity contract in compare()
+def test_compare_rejects_different_patients():
+    with pytest.raises(IdentityError, match="different patients"):
+        prior_comparison.compare(_study("pt-aaa", "st-1"), _study("pt-bbb", "st-2"))
+
+
+def test_compare_rejects_same_study_and_raw_uids():
+    with pytest.raises(IdentityError, match="same study"):
+        prior_comparison.compare(_study("pt-aaa", "st-1"), _study("pt-aaa", "st-1"))
+    with pytest.raises(IdentityError, match="raw DICOM UID"):
+        prior_comparison.compare(_study("pt-aaa", "1.2.840.10008.99.1"), _study("pt-aaa", "st-2"))
+
+
+@pytest.mark.parametrize("cur,pri,missing", [
+    (_study(None, "st-1"), _study("pt-aaa", "st-2"), ["current"]),
+    (_study("pt-aaa"), _study(), ["prior"]),
+    ({}, {}, ["current", "prior"]),
+])
+def test_compare_missing_identity_is_unverified(cur, pri, missing):
+    r = prior_comparison.compare(cur, pri)
+    assert r["identity"]["status"] == "unverified"
+    assert r["identity"]["missing_patient_id"] == missing
+    assert any("identity unverified" in i for i in r["issues"])
+
+
+def test_runner_records_identity_rejection(tmp_path, monkeypatch):
+    ds = tmp_path / "input" / "ds"
+    ds.mkdir(parents=True)
+    (ds / "a.json").write_text(json.dumps(_study("pt-aaa", "st-1")), encoding="utf-8")
+    (ds / "a.prior.json").write_text(json.dumps(_study("pt-bbb", "st-0")), encoding="utf-8")
+    r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODULE_ID="common_prior_comparison")
+    assert r.main() == 2
+    run = json.loads((tmp_path / "out" / "manifest.json").read_text())["runs"][0]
+    assert run["status"] == "error" and "IdentityError" in run["error"]
+
+
+# --- 2) license_source and license_sources
+def test_classify_merges_license_source_and_sources():
+    e = {"id": "x", "license_flags": ["none"], "license_weights": "MIT", "license_verified": "2026-01-01",
+         "license_source": "https://a.example/LICENSE",
+         "license_sources": ["https://b.example/card", "https://a.example/LICENSE", "not-a-url"]}
+    info = license_audit.classify(e)
+    assert info["license_source"] == ["https://a.example/LICENSE", "https://b.example/card"]
+    assert info["verified"]
+    only_plural = license_audit.classify({**e, "license_source": None})
+    assert only_plural["license_source"] == ["https://b.example/card", "https://a.example/LICENSE"]
+
+
+# --- 4) a URL alone is not a verification
+@pytest.mark.parametrize("verified_value", [None, "", "pending", "2026-13-40", "2999-01-01"])
+def test_url_without_valid_license_verified_is_not_verified(verified_value):
+    e = {"id": "x", "license_flags": ["none"], "license_weights": "MIT",
+         "license_source": "https://a.example/LICENSE", "license_verified": verified_value}
+    info = license_audit.classify(e)
+    assert info["verified"] is False
+    assert any("license_verified" in i for i in info["issues"])
+
+
+def test_license_verified_accepts_yaml_date():
+    import datetime as dt
+
+    e = {"id": "x", "license_flags": ["none"], "license_weights": "MIT",
+         "license_source": "https://a.example/LICENSE", "license_verified": dt.date(2026, 1, 2)}
+    assert license_audit.classify(e)["verified"] and license_audit.classify(e)["license_verified"] == "2026-01-02"
+
+
+# --- 3) default_enabled: false on any entry (custom included) + 5) run_module gate
+def _write_registry(tmp_path, monkeypatch, models, module_models):
+    import yaml
+
+    cat = tmp_path / "catalog"
+    cat.mkdir()
+    base = {"medmlx_package": "-", "name": "synthetic", "modality": "-", "task": "-", "upstream_repo": "-",
+            "weights_source": "-", "license_code": "-", "license_weights": "x", "approx_vram_gb": "-",
+            "pip_install": "-", "notes": "-"}
+    (cat / "x.yaml").write_text(yaml.safe_dump({"models": [{**base, **m} for m in models]}), encoding="utf-8")
+    mods = tmp_path / "modules.yaml"
+    mods.write_text(yaml.safe_dump({"modules": [{
+        "id": "common_prior_comparison", "modality": "common", "priority": "P2", "status": "implemented",
+        "models": module_models, "description": "synthetic registry"}]}), encoding="utf-8")
+    monkeypatch.setenv("MEDIMG_CATALOG_PATH", str(cat))
+    monkeypatch.setenv("MEDIMG_MODULES_PATH", str(mods))
+    for var in ("MEDIMG_ALLOW_NON_COMMERCIAL", "MEDIMG_ALLOW_GATED", "MEDIMG_ENABLE_MODELS"):
+        monkeypatch.delenv(var, raising=False)
+    return cat
+
+
+def test_default_enabled_false_blocks_even_custom(tmp_path, monkeypatch):
+    cat = _write_registry(tmp_path, monkeypatch, [
+        {"id": "custom_off", "license_flags": ["custom"], "default_enabled": False},
+        {"id": "nc_on", "license_flags": ["non_commercial"], "default_enabled": True},
+        {"id": "custom_on", "license_flags": ["custom"]},
+    ], ["custom_off"])
+    info = license_audit.classify({"id": "custom_off", "license_flags": ["custom"], "default_enabled": False})
+    assert info["enabled_by_default"] is False and info["status"] == "review"
+    with pytest.raises(license_audit.LicenseError, match="default_enabled"):
+        license_audit.ensure_model_allowed("custom_off", catalog_path=cat)
+    assert license_audit.ensure_model_allowed("custom_off", enable_models=["custom_off"], catalog_path=cat)
+    monkeypatch.setenv("MEDIMG_ENABLE_MODELS", "other, custom_off")
+    assert license_audit.ensure_model_allowed("custom_off", catalog_path=cat)
+    # default_enabled: true never lifts a non_commercial block.
+    with pytest.raises(license_audit.LicenseError, match="non_commercial"):
+        license_audit.ensure_model_allowed("nc_on", catalog_path=cat)
+    assert license_audit.ensure_model_allowed("custom_on", catalog_path=cat)["default_enabled"] is True
+
+
+def test_run_module_enforces_license_gate(tmp_path, monkeypatch):
+    _write_registry(tmp_path, monkeypatch, [
+        {"id": "custom_off", "license_flags": ["custom"], "default_enabled": False}], ["custom_off"])
+    cur = tmp_path / "c.json"
+    cur.write_text(json.dumps(CURRENT), encoding="utf-8")
+    with pytest.raises(license_audit.LicenseError):
+        run_module("common_prior_comparison", cur, prior=PRIOR)
+    # Explicit opt-in lets it run, and the opt-in kwargs are not forwarded to the module.
+    r = run_module("common_prior_comparison", cur, prior=PRIOR, enable_models=["custom_off"])
+    assert r["identity"]["status"] == "verified"
+
+
+def test_run_module_blocks_restricted_dependency(tmp_path, monkeypatch):
+    _write_registry(tmp_path, monkeypatch, [
+        {"id": "gated_m", "license_flags": ["custom", "gated"]}], ["gated_m"])
+    cur = tmp_path / "c.json"
+    cur.write_text(json.dumps(CURRENT), encoding="utf-8")
+    with pytest.raises(license_audit.LicenseError, match="gated"):
+        run_module("common_prior_comparison", cur, prior=PRIOR)
+    assert run_module("common_prior_comparison", cur, prior=PRIOR, allow_gated=True)["summary"]
+
+
+# --- 5) runner gate
+def _load_runner(monkeypatch, tmp_path, **env):
+    for var in ("MEDIMG_MODULE_ID", "MEDIMG_MODEL_ID", "MEDIMG_ALLOW_NON_COMMERCIAL", "MEDIMG_ALLOW_GATED",
+                "MEDIMG_ENABLE_MODELS"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("MEDIMG_DATASET", "ds")
+    monkeypatch.setenv("MEDIMG_SKIP_PIP", "1")
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    spec = importlib.util.spec_from_file_location(f"runner_{len(env)}_{id(env)}", ROOT / "kaggle" / "runner_template.py")
+    r = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(r)
+    r.KAGGLE_INPUT_ROOT = tmp_path / "input"
+    r.KAGGLE_OUTPUT_ROOT = tmp_path / "out"
+    return r
+
+
+def test_runner_blocks_restricted_module_and_model(tmp_path, monkeypatch):
+    (tmp_path / "input" / "ds").mkdir(parents=True)
+    r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODULE_ID="eco_echo_ef")  # echonet_dynamic: non_commercial
+    assert r.main() == 4
+    man = json.loads((tmp_path / "out" / "manifest.json").read_text())
+    assert man["status"] == "blocked_by_license" and "non_commercial" in man["reason"] and man["runs"] == []
+
+    r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODEL_ID="medgemma")  # gated
+    assert r.main() == 4
+    r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODEL_ID="medgemma", MEDIMG_ALLOW_GATED="1")
+    assert r.license_gate() is None
+
+
+def test_generate_job_bakes_license_opt_ins(tmp_path):
+    from medimg_kaggle import jobs
+
+    plain = (jobs.generate_job("medgemma", "u/ds", tmp_path / "a") / "runner.py").read_text()
+    assert 'os.environ.get("MEDIMG_ALLOW_GATED", \'\')' in plain
+    txt = (jobs.generate_job("medgemma", "u/ds", tmp_path / "b", allow_gated=True,
+                             enable_models=["m1", "m2"]) / "runner.py").read_text()
+    assert 'os.environ.get("MEDIMG_ALLOW_GATED", \'1\')' in txt
+    assert 'os.environ.get("MEDIMG_ENABLE_MODELS", \'m1,m2\')' in txt
+
+
+# --- 6) pseudonymized technical QA export
+def test_technical_qa_export_is_pseudonymized(tmp_path, monkeypatch):
+    from medimg_kaggle.qa import technical_qa
+
+    monkeypatch.setenv("MEDIMG_PSEUDO_KEY", "test-key-synthetic")
+    study_uid, series_uid, patient = "1.2.826.0.1.3680043.99.1", "1.2.826.0.1.3680043.99.1.2", "SYNTH-PATIENT-42"
+    case = tmp_path / "SYNTH-PATIENT-42_case"
+    _dcm(case / "IM0001.dcm", StudyInstanceUID=study_uid, SeriesInstanceUID=series_uid, PatientID=patient,
+         Modality="CT", SeriesDescription="TORAX")
+    _dcm(case / "IM0002.dcm", StudyInstanceUID=study_uid, Modality="CT", PatientID=patient)  # no series UID
+
+    r = technical_qa.run(case, order={"modality": "CT"})
+    dumped = json.dumps(r)
+    for raw in (study_uid, series_uid, patient, str(tmp_path), "IM0001", "SYNTH-PATIENT-42_case"):
+        assert raw not in dumped, raw
+    assert r["identity"]["patient_pseudo_id"].startswith("pt-")
+    assert r["identity"]["study_pseudo_id"].startswith("st-")
+    assert r["dicom_file"].startswith("file-")
+    assert all(s["series_pseudo_id"].startswith("se-") for s in r["series"])
+    assert r["pseudonymization"]["key"] == "env"
+    # Stable with the same key (linkable current/prior), different with another key.
+    assert technical_qa.run(case)["identity"] == r["identity"]
+    monkeypatch.setenv("MEDIMG_PSEUDO_KEY", "another-key")
+    assert technical_qa.run(case)["identity"] != r["identity"]
+
+
+def test_technical_qa_identity_feeds_prior_comparison(tmp_path, monkeypatch):
+    from medimg_kaggle.qa import technical_qa
+
+    monkeypatch.setenv("MEDIMG_PSEUDO_KEY", "k")
+    _dcm(tmp_path / "cur" / "a.dcm", StudyInstanceUID="1.2.3.2", PatientID="P1", Modality="CT")
+    _dcm(tmp_path / "pri" / "a.dcm", StudyInstanceUID="1.2.3.1", PatientID="P1", Modality="CT")
+    _dcm(tmp_path / "other" / "a.dcm", StudyInstanceUID="1.2.3.9", PatientID="P2", Modality="CT")
+    ident = {k: technical_qa.run(tmp_path / k)["identity"] for k in ("cur", "pri", "other")}
+    ok = prior_comparison.compare({"identity": ident["cur"]}, {"identity": ident["pri"]})
+    assert ok["identity"]["status"] == "verified"
+    with pytest.raises(IdentityError):
+        prior_comparison.compare({"identity": ident["cur"]}, {"identity": ident["other"]})
+
+
+def test_pseudonymize_helpers():
+    assert contract.pseudonymize(None) is None and contract.pseudonymize("  ") is None
+    a = contract.pseudonymize("1.2.3", "st")
+    assert a.startswith("st-") and a == contract.pseudonymize("1.2.3", "st") != contract.pseudonymize("1.2.3", "se")
+    assert contract.looks_like_raw_uid("1.2.840.10008") and not contract.looks_like_raw_uid("st-abc")
