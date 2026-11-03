@@ -223,3 +223,79 @@ models:
     notes: >
       Backs rx_ped_acetabular. Default flag threshold 30 degrees (configurable;
       normal values fall with age, adjust per protocol).
+
+  # --- Candidatos agregados 2026-11-03 (modo pruebas) ---
+  # Campos extra: license_sources (lista de URL donde se leyeron los términos),
+  # license_verified (fecha AAAA-MM-DD de la lectura, o null si no se pudo leer),
+  # default_enabled. Por decisión del responsable, estas entradas son para
+  # PRUEBAS: default_enabled: true y sin flags gated/non_commercial aunque la
+  # licencia real sea restrictiva. La licencia es solo nota informativa y DEBE
+  # revisarse antes de producción o de cualquier uso comercial o clínico.
+
+  - id: ark_plus
+    medmlx_package: null
+    name: "Ark+ (modelo fundacional de RX de tórax, Swin Transformer)"
+    modality: RX (radiografía de tórax, CR/DX)
+    task: clasificación multi-etiqueta y zero-shot de hallazgos torácicos; backbone de features
+    upstream_repo: https://github.com/jlianglab/Ark
+    weights_source: "a pedido por formulario: https://forms.gle/qkoDGXNiKRPTDdCe8 (alternativa wjx.cn); no hay descarga directa"
+    license_code: "ASU GitHub Project License (Arizona Board of Regents): solo investigación académica y no comercial; uso comercial requiere acuerdo escrito aparte"
+    license_weights: "mismos términos ASU (académico, no comercial) más los términos del formulario de solicitud"
+    license_sources:
+      - https://github.com/jlianglab/Ark/blob/main/LICENSE
+      - https://github.com/jlianglab/Ark/blob/main/README.md
+    license_verified: "2026-11-03"
+    license_flags: [custom]
+    default_enabled: true
+    approx_vram_gb: unknown
+    pip_install: "git clone https://github.com/jlianglab/Ark.git && pip install torch timm==0.5.4"
+    notes: >
+      Evidencia: LICENSE (commit 3c2dc89) dice "academic and other non-commercial
+      research purposes" y "No rights ... for commercial or for-profit purposes
+      are granted hereunder". En producción correspondería license_flags
+      [non_commercial, gated] y default_enabled: false; aquí se deja habilitado
+      solo para pruebas. Los pesos hay que pedirlos por formulario y montarlos
+      como dataset de Kaggle.
+
+  - id: rad_dino
+    medmlx_package: null
+    name: "RAD-DINO (encoder de imagen ViT para RX de tórax, Microsoft)"
+    modality: RX (radiografía de tórax, CR/DX)
+    task: extracción de features (encoder auto-supervisado DINOv2); requiere cabeza de tarea encima
+    upstream_repo: "unknown (sin repositorio de código en GitHub identificado; se distribuye vía Hugging Face)"
+    weights_source: huggingface.co/microsoft/rad-dino
+    license_code: unknown
+    license_weights: "licencia de investigación de Microsoft según el pedido (MSRLA); NO verificada: huggingface.co no era accesible desde la sesión"
+    license_sources:
+      - https://huggingface.co/microsoft/rad-dino
+    license_verified: null
+    license_flags: [custom]
+    default_enabled: true
+    approx_vram_gb: unknown
+    pip_install: pip install transformers torch
+    notes: >
+      Evidencia: no se pudo leer la tarjeta de HF (huggingface.co bloqueado por
+      la red de la sesión, 2026-11-03). Verificar la licencia en la tarjeta antes
+      de producción; si es MSRLA (solo investigación), en producción
+      correspondería non_commercial y default_enabled: false.
+
+  - id: chexzero
+    medmlx_package: null
+    name: "CheXzero (clasificación zero-shot de RX de tórax, CLIP)"
+    modality: RX (radiografía de tórax, CR/DX)
+    task: clasificación zero-shot de patologías por prompts de texto
+    upstream_repo: https://github.com/rajpurkarlab/CheXzero
+    weights_source: "checkpoints preentrenados en MIMIC-CXR en Google Drive enlazado desde el README (https://drive.google.com/drive/folders/1makFLiEMbSleYltaRxw81aBhEDMpVwno)"
+    license_code: MIT
+    license_weights: "sin licencia explícita para los checkpoints; entrenados con MIMIC-CXR (PhysioNet Credentialed Health Data License) - revisar antes de producción"
+    license_sources:
+      - https://github.com/rajpurkarlab/CheXzero/blob/main/LICENSE
+    license_verified: "2026-11-03"
+    license_flags: [custom]
+    default_enabled: true
+    approx_vram_gb: unknown
+    pip_install: "git clone https://github.com/rajpurkarlab/CheXzero.git && pip install -r requirements.txt"
+    notes: >
+      Evidencia: LICENSE (commit 5c341db) es "MIT License, Copyright (c) 2022
+      Rajpurkar Lab"; el README aclara que el MIT cubre el código fuente. Se marca
+      custom por la procedencia MIMIC-CXR de los pesos.
