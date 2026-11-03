@@ -20,7 +20,17 @@ from medimg_kaggle.adapters import MgDensityAdapter, MgMassCalcAdapter, get_adap
 from medimg_kaggle.adapters.mg_mass_calc_adapter import saliency_regions  # noqa: E402
 from medimg_kaggle.mcp_server import run_qa_impl  # noqa: E402
 from medimg_kaggle.modules import get_module, run_module  # noqa: E402
+from medimg_kaggle.pseudonym import key_id, pseudonymize  # noqa: E402
 from medimg_kaggle.qa import mg_common, mg_qa  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _pseudonym_key(monkeypatch):
+    monkeypatch.setenv("MEDIMG_PSEUDONYM_KEY", "unit-test-key")
+    monkeypatch.delenv("MEDIMG_ALLOW_NON_COMMERCIAL", raising=False)
+    monkeypatch.delenv("MEDIMG_ALLOW_GATED", raising=False)
 
 
 # --- fakes ------------------------------------------------------------------
@@ -54,6 +64,7 @@ class _NoGrad:
 
 def _fake_torch(loaded=None):
     t = types.ModuleType("torch")
+    t.__version__ = "2.4.0"
     t.Tensor = FakeTensor
     t.no_grad = lambda: _NoGrad()
     t.device = lambda name: types.SimpleNamespace(type=name)
@@ -100,7 +111,8 @@ class FakeGMIC:
         return FakeTensor([self.probs])
 
 
-def _mg_dcm(path: Path, lat: str, view: str, shape=(64, 48), value=1000, photometric="MONOCHROME2", modality="MG"):
+def _mg_dcm(path: Path, lat: str, view: str, shape=(64, 48), value=1000, photometric="MONOCHROME2", modality="MG",
+            patient="SYNTH-PAT-1", study="1.2.826.0.1.3680043.8.498.1", date="20250101", **extra):
     from pydicom.dataset import FileDataset, FileMetaDataset
     from pydicom.uid import ExplicitVRLittleEndian, generate_uid
 
@@ -110,8 +122,17 @@ def _mg_dcm(path: Path, lat: str, view: str, shape=(64, 48), value=1000, photome
     meta.MediaStorageSOPInstanceUID = generate_uid()
     ds = FileDataset(str(path), {}, file_meta=meta, preamble=b"\0" * 128)
     ds.Modality = modality
-    ds.ImageLaterality = lat
+    ds.SOPInstanceUID = meta.MediaStorageSOPInstanceUID
+    if patient is not None:
+        ds.PatientID = patient
+    if study is not None:
+        ds.StudyInstanceUID = study
+    ds.StudyDate = date
+    if lat is not None:
+        ds.ImageLaterality = lat
     ds.ViewPosition = view
+    for k, v in extra.items():
+        setattr(ds, k, v)
     ds.Rows, ds.Columns = shape
     ds.SamplesPerPixel = 1
     ds.PhotometricInterpretation = photometric
@@ -120,7 +141,7 @@ def _mg_dcm(path: Path, lat: str, view: str, shape=(64, 48), value=1000, photome
     ds.PixelRepresentation = 0
     arr = np.zeros(shape, dtype=np.uint16)
     # synthetic "breast": bright block on the chest-wall side
-    if lat == "L":
+    if lat != "R":
         arr[8:56, :30] = value
     else:
         arr[8:56, -30:] = value
@@ -142,10 +163,12 @@ def _study(root: Path, views=mg_common.VIEWS, **kw) -> Path:
 
 def test_load_study_identifies_views_and_inverts_monochrome1(tmp_path):
     study = _study(tmp_path / "s")
-    _mg_dcm(tmp_path / "s" / "zz_ct.dcm", "L", "CC", modality="CT")  # ignored: not MG
     views = mg_common.load_study(study)
     assert set(views) == set(mg_common.VIEWS)
     assert views["L-CC"].pixels.max() == 1000
+    assert views.patient_pid == pseudonymize("SYNTH-PAT-1", "patient")
+    assert views.study_pid == pseudonymize("1.2.826.0.1.3680043.8.498.1", "study")
+    assert views["L-CC"].image_id.startswith("img-")
 
     inv = _mg_dcm(tmp_path / "m1.dcm", "R", "CC", photometric="MONOCHROME1")
     v = mg_common.load_study(inv, required=("R-CC",))["R-CC"].pixels
@@ -168,11 +191,52 @@ def test_resize_bbox_standardize():
     assert abs(float(s.mean())) < 1e-5 and float(s.std()) == pytest.approx(1, rel=1e-4)
 
 
-def test_license_gate_refuses_non_commercial():
+def test_license_gate_refuses_non_commercial(monkeypatch):
     assert mg_common.check_model_license("mg_density_model")["license_flags"] == ["none"]
     with pytest.raises(mg_common.LicenseRestrictedError, match="non_commercial"):
         mg_common.check_model_license("mammo_clip")
-    assert mg_common.check_model_license("mammo_clip", allow_restricted=True)["id"] == "mammo_clip"
+    assert mg_common.check_model_license("mammo_clip", allow_non_commercial=True)["id"] == "mammo_clip"
+    monkeypatch.setenv("MEDIMG_ALLOW_NON_COMMERCIAL", "1")
+    assert mg_common.check_model_license("mammo_clip")["id"] == "mammo_clip"
+    with pytest.raises(mg_common.LicenseRestrictedError):
+        mg_common.check_model_license("mammo_clip", allow_non_commercial=False)
+
+
+def test_mg_catalog_follows_common_license_contract():
+    import yaml
+
+    hedge = ("unknown", "verify", "confirm", "unverified", "tentative")
+    entries = yaml.safe_load((ROOT / "models" / "catalog" / "mg.yaml").read_text(encoding="utf-8"))["models"]
+    assert {e["id"] for e in entries} == {"mg_density_model", "mg_mass_calc_model", "mammo_clip"}
+    for e in entries:
+        assert isinstance(e["license_source"], list) and e["license_source"], e["id"]
+        assert all(u.startswith("https://") for u in e["license_source"]), e["id"]
+        assert len(str(e["license_verified"])) == 10, e["id"]  # YYYY-MM-DD
+        assert "license_sources" not in e
+        if e["license_flags"] == ["none"]:
+            assert not any(h in e["license_weights"].lower() for h in hedge), e["id"]
+    try:
+        from medimg_kaggle.qa import license_audit
+    except ImportError:
+        return  # common's audit not merged yet
+    for e in entries:
+        assert license_audit.classify(e)["verified"], e["id"]
+
+
+def test_safe_torch_load_requires_weights_only():
+    calls = []
+    t = types.SimpleNamespace(__version__="2.1.0", load=lambda p, **kw: calls.append(kw) or {"ok": 1})
+    assert mg_common.safe_torch_load(t, "w.p", "cpu") == {"ok": 1}
+    assert calls[0]["weights_only"] is True
+    old = types.SimpleNamespace(__version__="1.1.0", load=lambda *a, **kw: pytest.fail("must not unpickle"))
+    with pytest.raises(RuntimeError, match="weights_only"):
+        mg_common.safe_torch_load(old, "w.p", "cpu")
+
+    def rejects(path, map_location=None, **kw):
+        raise TypeError("load() got an unexpected keyword argument 'weights_only'")
+
+    with pytest.raises(RuntimeError, match="refusing"):
+        mg_common.safe_torch_load(types.SimpleNamespace(load=rejects), "w.p", "cpu")
 
 
 def test_resolve_repo_requires_explicit_clone(tmp_path, monkeypatch):
@@ -203,6 +267,7 @@ def test_mg_density_cnn_with_mocked_model(tmp_path, fake_torch):
     model = FakeDensityModel()
     out = run_module("mg_density", study, output_dir=tmp_path / "out", model=model, order=None)
     assert out["birads_density"] == "c" and out["dense_breast"] is True
+    assert out["patient_pid"].startswith("patient-") and out["pseudonym_key_id"] == key_id()
     assert set(model.inputs) == set(mg_common.VIEWS)
     assert model.inputs["L-CC"].shape == (1, 1, 2600, 2000)
     saved = json.loads(Path(out["output_path"]).read_text())
@@ -308,16 +373,143 @@ def test_mg_mass_calc_via_fake_gmic_repo(tmp_path, fake_torch):
     assert fake_torch[0][0].endswith("models/sample_model_4.p")
 
 
+# --- strict study validation -----------------------------------------------------
+
+
+@pytest.mark.parametrize("field,kw,msg", [
+    ("patient", {"patient": "SYNTH-PAT-2"}, "mixes 2 patients"),
+    ("study", {"study": "1.2.826.0.1.3680043.8.498.2"}, "mixes 2 studies"),
+    ("modality", {"modality": "CT"}, "only Modality=MG"),
+    ("no_patient", {"patient": None}, "non-empty PatientID"),
+    ("no_study", {"study": None}, "StudyInstanceUID"),
+])
+def test_load_study_rejects_mixed_or_unverifiable_folders(tmp_path, field, kw, msg):
+    study = _study(tmp_path / "s", views=("L-CC", "R-CC", "L-MLO"))
+    _mg_dcm(study / "R-MLO.dcm", "R", "MLO", **kw)
+    with pytest.raises(mg_common.MgInputError, match=msg):
+        mg_common.load_study(study)
+
+
+@pytest.mark.parametrize("lat,pos,extra,msg", [
+    ("L", "ML", {}, "non-standard ViewPosition 'ML'"),
+    ("L", "LM", {}, "non-standard ViewPosition 'LM'"),
+    ("L", "XCCL", {}, "non-standard ViewPosition 'XCCL'"),
+    ("B", "CC", {}, "laterality"),
+    ("L", "CC", {"Laterality": "R"}, "laterality"),  # ImageLaterality vs Laterality conflict
+    (None, "CC", {}, "laterality"),
+])
+def test_load_study_rejects_ambiguous_views(tmp_path, lat, pos, extra, msg):
+    study = _study(tmp_path / "s")
+    _mg_dcm(study / "extra.dcm", lat, pos, **extra)
+    with pytest.raises(mg_common.MgInputError, match=msg):
+        mg_common.load_study(study)
+
+
+def test_ambiguous_views_need_explicit_selection(tmp_path):
+    study = _study(tmp_path / "s", views=("L-CC", "R-CC", "R-MLO"))
+    (study / "sub").mkdir()
+    ml = _mg_dcm(study / "sub" / "lateral.dcm", "L", "ML")
+    _mg_dcm(study / "dup.dcm", "R", "CC")  # duplicate R-CC
+    with pytest.raises(mg_common.MgInputError, match="view R-CC appears 2 times"):
+        mg_common.load_study(study)
+    with pytest.raises(mg_common.MgInputError, match="missing required view"):
+        mg_common.load_study(study, view_overrides={"dup.dcm": None}, ignore_nonstandard=True)
+    sop = str(pydicom.dcmread(ml).SOPInstanceUID)
+    by_path = mg_common.load_study(study, view_overrides={"dup.dcm": None, "sub/lateral.dcm": "L-MLO"})
+    by_uid = mg_common.load_study(study, view_overrides={"dup.dcm": None, sop: "L-MLO"})
+    assert set(by_path) == set(by_uid) == set(mg_common.VIEWS)
+    assert by_path.excluded == 1
+    with pytest.raises(mg_common.MgInputError, match="view_overrides values"):
+        mg_common.load_study(study, view_overrides={"dup.dcm": "L-ML"})
+    rows = mg_common.describe_study(study)
+    assert {r["path"] for r in rows} >= {"dup.dcm", "sub/lateral.dcm"}
+
+
+def test_ignore_nonstandard_is_explicit_opt_in(tmp_path):
+    study = _study(tmp_path / "s")
+    _mg_dcm(study / "spot.dcm", "L", "XCCL")
+    loaded = mg_common.load_study(study, ignore_nonstandard=True)
+    assert set(loaded) == set(mg_common.VIEWS) and loaded.excluded == 1
+
+
+# --- no original identifiers in outputs ---------------------------------------------
+
+
+def test_outputs_carry_only_pseudonyms(tmp_path, fake_torch):
+    study = _study(tmp_path / "JUAN_PEREZ_1970", patient="PAT-SECRET-123")
+    out_dir = tmp_path / "out"
+    mc = run_module("mg_mass_calc", study, output_dir=out_dir / "mc", model=FakeGMIC())
+    de = run_module("mg_density", study, output_dir=out_dir / "de", model=FakeDensityModel())
+    for res in (mc, de):
+        text = Path(res["output_path"]).read_text()
+        for secret in ("JUAN_PEREZ", "PAT-SECRET", "1.2.826.0.1.3680043", str(tmp_path), ".dcm"):
+            assert secret not in text
+        assert res["patient_pid"] == pseudonymize("PAT-SECRET-123", "patient")
+    assert mc["study_pid"] == de["study_pid"]
+
+
+def test_pseudonyms_depend_on_key(monkeypatch):
+    a = pseudonymize("PAT-1", "patient")
+    monkeypatch.setenv("MEDIMG_PSEUDONYM_KEY", "other")
+    assert pseudonymize("PAT-1", "patient") != a
+    monkeypatch.delenv("MEDIMG_PSEUDONYM_KEY")
+    from medimg_kaggle import pseudonym
+
+    assert pseudonym.is_ephemeral() and pseudonymize("PAT-1", "patient") == pseudonymize("PAT-1", "patient")
+
+
+def test_kaggle_manifest_has_no_original_paths(tmp_path, monkeypatch):
+    import importlib.util
+
+    ds = tmp_path / "input" / "ds"
+    _study(ds / "JUAN_PEREZ" / "estudio_2024", patient="PAT-SECRET")
+    bad_case = _study(ds / "MARIA_LOPEZ" / "estudio_2023", views=("L-CC",), patient="PAT-OTHER")
+    import medimg_kaggle.modules as modules
+
+    def fake_run_module(module_id, input_path, **kw):
+        if Path(input_path) == bad_case:
+            raise ValueError(f"cannot read {input_path}")
+        return {"echo": str(input_path), "nested": {"rel": "JUAN_PEREZ/estudio_2024"}}
+
+    monkeypatch.setattr(modules, "run_module", fake_run_module)
+    monkeypatch.setenv("MEDIMG_MODULE_ID", "mg_mass_calc")
+    monkeypatch.setenv("MEDIMG_DATASET", "ds")
+    monkeypatch.setenv("MEDIMG_SKIP_PIP", "1")
+    spec = importlib.util.spec_from_file_location("runner_mg", ROOT / "kaggle" / "runner_template.py")
+    r = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(r)
+    r.KAGGLE_INPUT_ROOT = tmp_path / "input"
+    r.KAGGLE_OUTPUT_ROOT = tmp_path / "out"
+    assert r.main() == 3  # one ok, one error
+    text = (tmp_path / "out" / "manifest.json").read_text()
+    for secret in ("JUAN_PEREZ", "MARIA_LOPEZ", "estudio_", str(tmp_path)):
+        assert secret not in text
+    man = json.loads(text)
+    assert man["pseudonym_key_id"] == key_id() and man["pseudonym_key_ephemeral"] is False
+    assert {run["case_id"] for run in man["runs"]} == {
+        pseudonymize("JUAN_PEREZ/estudio_2024", "case"), pseudonymize("MARIA_LOPEZ/estudio_2023", "case")}
+    assert all("input" not in run for run in man["runs"])
+    err = next(run for run in man["runs"] if run["status"] == "error")
+    assert err["error"].startswith("ValueError: cannot read <case-")
+
+
 # --- mg_prior_comparison ---------------------------------------------------------
+
+PAT = "SYNTH-PAT-1"
+
+
+def _ident(patient=PAT, study="S-current"):
+    return {"patient_pid": pseudonymize(patient, "patient"), "study_pid": pseudonymize(study, "study"),
+            "pseudonym_key_id": key_id()}
 
 
 def _f(view, bbox, cls="malignant", score=0.9):
     return {"type": "suspicious_region", "saliency_class": cls, "view": view, "bbox": bbox, "score": score}
 
 
-def _result(findings, mal=0.2):
+def _result(findings, mal=0.2, **ident):
     pv = {v: {"image_shape": [100, 100], "malignant_prob": mal} for v in mg_common.VIEWS}
-    return {"per_view": pv, "findings": findings}
+    return {**_ident(**ident), "per_view": pv, "findings": findings}
 
 
 def test_compare_findings_categories():
@@ -331,25 +523,59 @@ def test_compare_findings_categories():
         _f("R-CC", [55, 55, 65, 65]),
         _f("R-MLO", [30, 30, 40, 40]),  # resolved
         _f("L-CC", [10, 10, 20, 20], cls="benign"),  # different class: not matched
-    ])
+    ], study="S-prior")
     m = mg_qa.compare_findings(cur, pri)
     assert {k: len(v) for k, v in m.items()} == {"new": 1, "stable": 1, "grown": 1, "reduced": 0, "resolved": 2}
     assert m["grown"][0]["area_ratio"] == pytest.approx(4.0)
 
 
+def _write(path, mass_calc, density=None):
+    path.write_text(json.dumps({"mass_calc": mass_calc, "density": density}))
+    return path
+
+
 def test_prior_comparison_from_json_and_order_sidecar(tmp_path):
-    cur = tmp_path / "current.json"
-    pri = tmp_path / "prior.json"
-    cur.write_text(json.dumps({"mass_calc": _result([_f("L-CC", [80, 80, 90, 90])], mal=0.6),
-                               "density": {"birads_density": "c"}}))
-    pri.write_text(json.dumps({"mass_calc": _result([], mal=0.1), "density": {"birads_density": "b"}}))
+    cur = _write(tmp_path / "current.json", _result([_f("L-CC", [80, 80, 90, 90])], mal=0.6),
+                 {**_ident(), "birads_density": "c"})
+    _write(tmp_path / "prior.json", _result([], mal=0.1, study="S-prior"),
+           {**_ident(study="S-prior"), "birads_density": "b"})
     out = run_module("mg_prior_comparison", cur, order={"prior_path": "prior.json"}, output_dir=tmp_path / "o")
     assert out["counts"]["new"] == 1
     assert out["density"] == {"current": "c", "prior": "b", "change": "increased", "delta": 1}
     assert any("new malignant region on L-CC" in i for i in out["issues"])
     assert any("density increased" in i for i in out["issues"])
     assert sum("malignant probability rose" in i for i in out["issues"]) == 4
-    assert (tmp_path / "o" / "mg_prior_comparison.json").exists()
+    saved = (tmp_path / "o" / "mg_prior_comparison.json").read_text()
+    assert "prior.json" not in saved and str(tmp_path) not in saved
+    assert out["patient_pid"] == _ident()["patient_pid"]
+    assert out["prior_study_pid"] == _ident(study="S-prior")["study_pid"]
+
+
+@pytest.mark.parametrize("prior_kw,msg", [
+    ({"patient": "OTHER-PATIENT", "study": "S-prior"}, "different patient"),
+    ({"study": "S-current"}, "same study"),
+])
+def test_prior_comparison_rejects_other_patient_or_same_study(tmp_path, prior_kw, msg):
+    cur = _write(tmp_path / "c.json", _result([]))
+    pri = _write(tmp_path / "p.json", _result([], **prior_kw))
+    with pytest.raises(mg_common.PatientMismatchError, match=msg):
+        run_module("mg_prior_comparison", cur, prior_path=str(pri))
+
+
+def test_prior_comparison_rejects_unverifiable_identity(tmp_path):
+    cur = _write(tmp_path / "c.json", _result([]))
+    no_id = _result([], study="S-prior")
+    del no_id["patient_pid"]
+    pri = _write(tmp_path / "p.json", no_id)
+    with pytest.raises(mg_common.PatientMismatchError, match="cannot verify"):
+        run_module("mg_prior_comparison", cur, prior_path=str(pri))
+    other_key = {**_result([], study="S-prior"), "pseudonym_key_id": "deadbeef0000"}
+    _write(pri, other_key)
+    with pytest.raises(mg_common.PatientMismatchError, match="different keys"):
+        run_module("mg_prior_comparison", cur, prior_path=str(pri))
+    mixed = _write(tmp_path / "m.json", _result([], study="S-prior"), {**_ident(study="S-x"), "birads_density": "a"})
+    with pytest.raises(mg_common.PatientMismatchError, match="different studies"):
+        run_module("mg_prior_comparison", cur, prior_path=str(mixed))
 
 
 def test_prior_comparison_requires_prior(tmp_path):
@@ -358,10 +584,17 @@ def test_prior_comparison_requires_prior(tmp_path):
 
 
 def test_prior_comparison_runs_models_on_studies(tmp_path, fake_torch):
-    cur = _study(tmp_path / "cur")
-    pri = _study(tmp_path / "pri")
+    cur = _study(tmp_path / "cur", study="1.2.3.2", date="20250101")
+    pri = _study(tmp_path / "pri", study="1.2.3.1", date="20240101")
     out = mg_qa.run_prior_comparison(
         cur, prior_path=str(pri), model=FakeGMIC(), output_dir=tmp_path / "o", with_density=False
     )
     assert out["counts"]["stable"] == 4 and out["counts"]["new"] == 0 and out["issues"] == []
     assert out["density"] is None
+
+    other = _study(tmp_path / "other", patient="SYNTH-PAT-9", study="1.2.3.9", date="20240101")
+    with pytest.raises(mg_common.PatientMismatchError, match="different patient"):
+        mg_qa.run_prior_comparison(cur, prior_path=str(other), model=FakeGMIC(), with_density=False)
+    newer = _study(tmp_path / "newer", study="1.2.3.3", date="20260101")
+    with pytest.raises(ValueError, match="not older"):
+        mg_qa.run_prior_comparison(cur, prior_path=str(newer), model=FakeGMIC(), with_density=False)

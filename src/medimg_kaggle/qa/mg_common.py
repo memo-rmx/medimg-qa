@@ -1,31 +1,49 @@
 """Shared helpers for the mammography (MG) QA modules.
 
-Loads a screening/diagnostic mammography study from DICOM, identifies the four
-standard views (L-CC, R-CC, L-MLO, R-MLO) from the DICOM headers, and offers
-numpy-only preprocessing (resize, breast bounding box, standardization) plus
-a license gate for catalog models flagged ``non_commercial``/``gated``.
+Loads a screening/diagnostic mammography study from DICOM and identifies the
+four standard views (L-CC, R-CC, L-MLO, R-MLO) **strictly**:
 
-Everything here works on synthetic data in tests: never feed real patient
-data into this repository's tests.
+* every DICOM file must be ``Modality=MG`` and share one non-empty
+  ``PatientID`` and one ``StudyInstanceUID`` (mixed folders are rejected);
+* only ``ViewPosition`` exactly ``CC`` or ``MLO`` with an unambiguous
+  laterality (``ImageLaterality``/``Laterality`` = L or R, not conflicting)
+  maps to a view. ML/LM, XCC*, spot/magnification views, duplicated views or
+  conflicting laterality are rejected unless the caller selects explicitly
+  (``view_overrides`` keyed by relative path or SOPInstanceUID, value a view
+  or ``None`` to exclude) or opts in with ``ignore_nonstandard=True``.
+
+Results only carry keyed pseudonyms (see ``medimg_kaggle.pseudonym``), never
+paths, PatientID or UIDs. Also offers numpy preprocessing, a license gate
+compatible with ``qa.license_audit`` and a safe ``torch.load``.
+
+Tests only ever use synthetic data: never feed real patient data here.
 """
 
 from __future__ import annotations
 
 import os
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+from ..pseudonym import key_id, pseudonymize
 
 #: The four standard screening views, in the order the NYU density model expects.
 VIEWS = ("L-CC", "R-CC", "L-MLO", "R-MLO")
+STANDARD_POSITIONS = {"CC", "MLO"}
 
 #: license_flags that require an explicit opt-in before running a model.
-RESTRICTED_FLAGS = {"non_commercial", "gated"}
+RESTRICTED_FLAGS = ("non_commercial", "gated")
+_TRUE = {"1", "true", "yes", "on"}
 
 
 class MgInputError(ValueError):
-    """Raised when a mammography study is missing views or is malformed."""
+    """Raised when a mammography study is missing views, mixed or ambiguous."""
+
+
+class PatientMismatchError(MgInputError):
+    """Raised when two studies that must belong to one patient do not (or cannot be verified)."""
 
 
 class LicenseRestrictedError(PermissionError):
@@ -36,35 +54,148 @@ class LicenseRestrictedError(PermissionError):
 class MgImage:
     view: str  # one of VIEWS
     pixels: Any  # 2D float32 numpy array (higher = denser tissue)
-    source: str  # file path the image came from
+    image_id: str  # keyed pseudonym of the SOPInstanceUID / relative path
 
 
-def check_model_license(model_id: str, allow_restricted: bool = False) -> dict[str, Any]:
-    """Return the catalog entry, refusing ``non_commercial``/``gated`` weights unless opted in."""
+@dataclass
+class MgStudy:
+    views: dict[str, MgImage]
+    patient_pid: str
+    study_pid: str
+    pseudonym_key_id: str
+    excluded: int = 0  # non-standard images skipped via ignore_nonstandard / overrides
+    study_date: str = field(default="", repr=False)  # in-memory only, never serialized
+
+    def __getitem__(self, view: str) -> MgImage:
+        return self.views[view]
+
+    def __contains__(self, view: object) -> bool:
+        return view in self.views
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.views)
+
+    def __len__(self) -> int:
+        return len(self.views)
+
+    def identity(self) -> dict[str, Any]:
+        """Pseudonymous identity block to embed in result JSONs."""
+        return {"patient_pid": self.patient_pid, "study_pid": self.study_pid,
+                "pseudonym_key_id": self.pseudonym_key_id}
+
+
+# --- licenses ------------------------------------------------------------------
+
+
+def _env_true(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in _TRUE
+
+
+def check_model_license(
+    model_id: str, allow_non_commercial: bool | None = None, allow_gated: bool | None = None
+) -> dict[str, Any]:
+    """Refuse ``non_commercial``/``gated`` weights unless explicitly allowed.
+
+    Same contract as ``qa.license_audit.ensure_model_allowed`` (common): the
+    ``allow_*`` arguments, or ``MEDIMG_ALLOW_NON_COMMERCIAL=1`` /
+    ``MEDIMG_ALLOW_GATED=1`` when they are ``None``. Delegates to it when present.
+    """
+    try:
+        from . import license_audit  # type: ignore[attr-defined]
+    except ImportError:
+        license_audit = None
+    if license_audit is not None and hasattr(license_audit, "ensure_model_allowed"):
+        try:
+            license_audit.ensure_model_allowed(model_id, allow_non_commercial=allow_non_commercial,
+                                               allow_gated=allow_gated)
+        except PermissionError as exc:
+            raise LicenseRestrictedError(str(exc)) from exc
+        from ..catalog import get_model
+
+        return get_model(model_id)
+
     from ..catalog import get_model
 
     entry = get_model(model_id)
     flags = set(entry.get("license_flags") or [])
-    restricted = sorted(flags & RESTRICTED_FLAGS)
-    if restricted and not allow_restricted:
+    if allow_non_commercial is None:
+        allow_non_commercial = _env_true("MEDIMG_ALLOW_NON_COMMERCIAL")
+    if allow_gated is None:
+        allow_gated = _env_true("MEDIMG_ALLOW_GATED")
+    blocked = []
+    if "non_commercial" in flags and not allow_non_commercial:
+        blocked.append("non_commercial (set allow_non_commercial=True / MEDIMG_ALLOW_NON_COMMERCIAL=1)")
+    if "gated" in flags and not allow_gated:
+        blocked.append("gated (accept the upstream terms, then allow_gated=True / MEDIMG_ALLOW_GATED=1)")
+    if blocked:
+        sources = entry.get("license_source") or []
         raise LicenseRestrictedError(
-            f"Model {model_id!r} has license flags {restricted} "
-            f"(weights: {entry.get('license_weights', 'unknown')}). It is disabled by default; "
-            f"pass allow_restricted=True only after confirming your use complies with its terms."
+            f"model {model_id!r} is disabled by default because its weight license is: "
+            + "; ".join(blocked) + f". Sources: {', '.join(sources) or 'none recorded'}"
         )
     return entry
 
 
-def _view_from_dataset(ds: Any) -> str | None:
-    lat = str(ds.get("ImageLaterality", "") or ds.get("Laterality", "") or "").strip().upper()
-    pos = str(ds.get("ViewPosition", "") or "").strip().upper()
-    if lat not in {"L", "R"}:
+def license_opts(opts: dict[str, Any]) -> dict[str, Any]:
+    return {"allow_non_commercial": opts.get("allow_non_commercial"), "allow_gated": opts.get("allow_gated")}
+
+
+# --- safe weights loading ------------------------------------------------------
+
+
+def _version_tuple(version: str) -> tuple[int, int]:
+    parts = []
+    for p in str(version).split("+")[0].split(".")[:2]:
+        digits = "".join(ch for ch in p if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts + [0] * (2 - len(parts)))  # type: ignore[return-value]
+
+
+def safe_torch_load(torch: Any, path: Path | str, device: Any) -> Any:
+    """``torch.load(..., weights_only=True)``; never falls back to full unpickling.
+
+    Old torch without ``weights_only`` (< 1.13) is refused instead of
+    executing arbitrary pickle code from a downloaded checkpoint.
+    """
+    version = getattr(torch, "__version__", None)
+    if version is not None and _version_tuple(version) < (1, 13):
+        raise RuntimeError(
+            f"torch {version} does not support torch.load(weights_only=True); refusing to unpickle "
+            f"weights. Upgrade to torch>=1.13."
+        )
+    try:
+        return torch.load(str(path), map_location=device, weights_only=True)
+    except TypeError as exc:
+        if "weights_only" in str(exc):
+            raise RuntimeError(
+                "this torch.load does not accept weights_only=True; refusing to unpickle weights. "
+                "Upgrade to torch>=1.13."
+            ) from exc
+        raise
+
+
+# --- DICOM study loading -------------------------------------------------------
+
+
+def _laterality(ds: Any) -> str | None:
+    """L/R if unambiguous; None if missing, bilateral or conflicting."""
+    vals = {str(ds.get(tag, "") or "").strip().upper() for tag in ("ImageLaterality", "Laterality")}
+    vals.discard("")
+    if len(vals) != 1:
         return None
-    if pos in {"CC", "XCC", "XCCL", "XCCM"}:
-        return f"{lat}-CC"
-    if pos in {"MLO", "ML", "LM"}:  # lateral views are a common MLO stand-in
-        return f"{lat}-MLO"
-    return None
+    lat = vals.pop()
+    return lat if lat in {"L", "R"} else None
+
+
+def _classify(ds: Any) -> tuple[str | None, str]:
+    """(view or None, human reason when None) using only exact CC/MLO."""
+    lat = _laterality(ds)
+    pos = str(ds.get("ViewPosition", "") or "").strip().upper()
+    if lat is None:
+        return None, "missing/ambiguous laterality"
+    if pos not in STANDARD_POSITIONS:
+        return None, f"non-standard ViewPosition {pos or '<empty>'!r}"
+    return f"{lat}-{pos}", ""
 
 
 def _dicom_to_array(ds: Any):
@@ -78,43 +209,132 @@ def _dicom_to_array(ds: Any):
     return arr
 
 
-def load_study(study_path: Path | str, required: tuple[str, ...] = VIEWS) -> dict[str, MgImage]:
-    """Load mammography views from a DICOM file or a directory of DICOM files.
+def _dicom_files(study_path: Path) -> list[Path]:
+    if study_path.is_file():
+        return [study_path]
+    return sorted(p for p in study_path.rglob("*") if p.is_file() and p.suffix.lower() in {".dcm", ""})
 
-    Views are identified from ImageLaterality/Laterality + ViewPosition. If a
-    view appears more than once the first file (sorted by path) wins. Raises
-    MgInputError when any ``required`` view is missing.
-    """
+
+def _read_headers(study_path: Path) -> list[tuple[str, Path, Any]]:
     try:
         import pydicom
     except ImportError as exc:
         raise RuntimeError("pydicom is not installed. Install with `pip install pydicom`.") from exc
+    out = []
+    for f in _dicom_files(study_path):
+        try:
+            ds = pydicom.dcmread(str(f), stop_before_pixels=True)
+        except Exception:  # noqa: BLE001 - not a DICOM file
+            continue
+        rel = f.name if study_path.is_file() else f.relative_to(study_path).as_posix()
+        out.append((rel, f, ds))
+    return out
+
+
+def describe_study(study_path: Path | str) -> list[dict[str, Any]]:
+    """LOCAL helper to build ``view_overrides``: lists files with their raw headers.
+
+    Contains relative paths and UIDs: do not write its output to shared results.
+    """
+    rows = []
+    for rel, _, ds in _read_headers(Path(study_path)):
+        view, reason = _classify(ds)
+        rows.append({"path": rel, "sop_instance_uid": str(ds.get("SOPInstanceUID", "") or ""),
+                     "modality": str(ds.get("Modality", "") or ""),
+                     "image_laterality": str(ds.get("ImageLaterality", "") or ""),
+                     "laterality": str(ds.get("Laterality", "") or ""),
+                     "view_position": str(ds.get("ViewPosition", "") or ""),
+                     "auto_view": view, "reason": reason})
+    return rows
+
+
+def load_study(
+    study_path: Path | str,
+    required: tuple[str, ...] = VIEWS,
+    view_overrides: dict[str, str | None] | None = None,
+    ignore_nonstandard: bool = False,
+) -> MgStudy:
+    """Load and validate one MG study (see module docstring for the rules)."""
+    import pydicom
 
     study_path = Path(study_path)
     if not study_path.exists():
-        raise FileNotFoundError(f"input not found: {study_path}")
-    files = [study_path] if study_path.is_file() else sorted(
-        p for p in study_path.rglob("*") if p.is_file() and p.suffix.lower() in {".dcm", ""}
-    )
-    views: dict[str, MgImage] = {}
-    for f in files:
-        try:
-            ds = pydicom.dcmread(str(f))
-        except Exception:  # noqa: BLE001 - not a DICOM file
-            continue
-        modality = str(ds.get("Modality", "") or "").upper()
-        if modality and modality != "MG":
-            continue
-        view = _view_from_dataset(ds)
-        if view is None or view in views:
-            continue
-        views[view] = MgImage(view=view, pixels=_dicom_to_array(ds), source=str(f))
-    missing = [v for v in required if v not in views]
-    if missing:
+        raise FileNotFoundError("mammography input not found")
+    overrides = dict(view_overrides or {})
+    bad = {k: v for k, v in overrides.items() if v is not None and v not in VIEWS}
+    if bad:
+        raise MgInputError(f"view_overrides values must be one of {VIEWS} or None, got {sorted(set(bad.values()))}")
+
+    headers = _read_headers(study_path)
+    if not headers:
+        raise MgInputError("no readable DICOM files in the mammography input")
+
+    modalities = {str(ds.get("Modality", "") or "").upper() for _, _, ds in headers}
+    if modalities != {"MG"}:
+        raise MgInputError(f"mammography input must contain only Modality=MG images, found {sorted(modalities)}")
+    patients = {str(ds.get("PatientID", "") or "").strip() for _, _, ds in headers}
+    studies = {str(ds.get("StudyInstanceUID", "") or "").strip() for _, _, ds in headers}
+    if "" in patients or "" in studies:
+        raise MgInputError("every image needs a non-empty PatientID and StudyInstanceUID to verify the study")
+    if len(patients) != 1:
+        raise MgInputError(f"input mixes {len(patients)} patients (PatientID); one study per folder is required")
+    if len(studies) != 1:
+        raise MgInputError(f"input mixes {len(studies)} studies (StudyInstanceUID); one study per folder is required")
+    patient_id, study_uid = patients.pop(), studies.pop()
+
+    selected: dict[str, list[tuple[str, Path, Any]]] = {}
+    problems: list[str] = []
+    excluded = 0
+    for rel, f, ds in headers:
+        sop = str(ds.get("SOPInstanceUID", "") or "")
+        image_id = pseudonymize(sop or f"{study_uid}/{rel}", "img")
+        if rel in overrides or (sop and sop in overrides):
+            view = overrides[rel] if rel in overrides else overrides[sop]
+            if view is None:
+                excluded += 1
+                continue
+        else:
+            view, reason = _classify(ds)
+            if view is None:
+                if ignore_nonstandard:
+                    excluded += 1
+                    continue
+                problems.append(f"{image_id}: {reason}")
+                continue
+        selected.setdefault(view, []).append((image_id, f, ds))
+
+    dups = {v: [i for i, _, _ in items] for v, items in selected.items() if len(items) > 1}
+    for v, ids in sorted(dups.items()):
+        problems.append(f"view {v} appears {len(ids)} times ({', '.join(ids)})")
+    if problems:
         raise MgInputError(
-            f"mammography study {study_path} is missing required view(s) {missing}; found {sorted(views)}"
+            "ambiguous mammography views; select explicitly with view_overrides "
+            "(relative path or SOPInstanceUID -> view or None) or ignore_nonstandard=True "
+            "(use mg_common.describe_study locally): " + "; ".join(problems)
         )
-    return views
+    missing = [v for v in required if v not in selected]
+    if missing:
+        raise MgInputError(f"mammography study is missing required view(s) {missing}; found {sorted(selected)}")
+
+    views = {}
+    for v, [(image_id, f, _)] in selected.items():
+        views[v] = MgImage(view=v, pixels=_dicom_to_array(pydicom.dcmread(str(f))), image_id=image_id)
+    study_date = str(headers[0][2].get("StudyDate", "") or "")
+    return MgStudy(
+        views={v: views[v] for v in VIEWS if v in views},
+        patient_pid=pseudonymize(patient_id, "patient"),
+        study_pid=pseudonymize(study_uid, "study"),
+        pseudonym_key_id=key_id(),
+        excluded=excluded,
+        study_date=study_date,
+    )
+
+
+def study_opts(opts: dict[str, Any]) -> dict[str, Any]:
+    return {"view_overrides": opts.get("view_overrides"), "ignore_nonstandard": bool(opts.get("ignore_nonstandard", False))}
+
+
+# --- preprocessing ---------------------------------------------------------------
 
 
 def resize(image, shape: tuple[int, int]):

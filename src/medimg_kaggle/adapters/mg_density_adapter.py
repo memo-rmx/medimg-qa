@@ -36,13 +36,6 @@ _WEIGHTS = {
 }
 
 
-def _torch_load(torch, path: Path, device):
-    try:
-        return torch.load(str(path), map_location=device, weights_only=True)
-    except TypeError:  # very old torch without weights_only
-        return torch.load(str(path), map_location=device)
-
-
 def _import_upstream(repo_dir: Path):
     if str(repo_dir) not in sys.path:
         sys.path.insert(0, str(repo_dir))
@@ -67,7 +60,7 @@ class MgDensityAdapter(Adapter):
             ) from exc
         from ..qa import mg_common
 
-        mg_common.check_model_license(self.model_id, bool(opts.get("allow_restricted", False)))
+        mg_common.check_model_license(self.model_id, **mg_common.license_opts(opts))
         input_path = Path(input_path)
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -75,7 +68,10 @@ class MgDensityAdapter(Adapter):
         model_type = opts.get("model_type", "cnn")
         if model_type not in _WEIGHTS:
             raise ValueError(f"model_type must be one of {sorted(_WEIGHTS)}, got {model_type!r}")
-        views = opts.get("views") or mg_common.load_study(input_path)
+        views = opts.get("study") or mg_common.load_study(input_path, **mg_common.study_opts(opts))
+        missing = [v for v in mg_common.VIEWS if v not in views]
+        if missing:
+            raise mg_common.MgInputError(f"BI-RADS density needs all 4 standard views; missing {missing}")
         images = {v: mg_common.standardize(mg_common.resize(views[v].pixels, INPUT_SHAPE)) for v in mg_common.VIEWS}
 
         device = torch.device("cuda" if opts.get("device", "cpu") in {"gpu", "cuda"} else "cpu")
@@ -88,7 +84,7 @@ class MgDensityAdapter(Adapter):
             else:
                 model = upstream.BaselineHistogramModel(num_bins=int(opts.get("bins_histogram", 50)))
             weights = Path(opts.get("weights_path") or repo_dir / _WEIGHTS[model_type])
-            model.load_state_dict(_torch_load(torch, weights, device))
+            model.load_state_dict(mg_common.safe_torch_load(torch, weights, device))
             model = model.to(device)
         model.eval()
 
@@ -115,7 +111,8 @@ class MgDensityAdapter(Adapter):
             "probabilities": probabilities,
             "dense_breast": category in {"c", "d"},
             "model_type": model_type,
-            "views": {v: views[v].source for v in mg_common.VIEWS},
+            "images": {v: views[v].image_id for v in mg_common.VIEWS},
+            **views.identity(),
             "upstream": GIT_URL,
         }
         result_path = output_dir / "mg_density.json"

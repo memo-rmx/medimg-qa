@@ -125,14 +125,14 @@ class MgMassCalcAdapter(Adapter):
             ) from exc
         from ..qa import mg_common
 
-        mg_common.check_model_license(self.model_id, bool(opts.get("allow_restricted", False)))
+        mg_common.check_model_license(self.model_id, **mg_common.license_opts(opts))
         input_path = Path(input_path)
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
 
-        views = opts.get("views") or mg_common.load_study(input_path, required=())
-        if not views:
-            raise mg_common.MgInputError(f"no MG views with laterality/view position found in {input_path}")
+        views = opts.get("study") or mg_common.load_study(input_path, required=(), **mg_common.study_opts(opts))
+        if not len(views):
+            raise mg_common.MgInputError("no standard MG views (L/R CC/MLO) found in the input")
         model_index = str(opts.get("model_index", "1"))
         if model_index not in PERCENT_T:
             raise ValueError(f"model_index must be one of {sorted(PERCENT_T)}")
@@ -147,11 +147,7 @@ class MgMassCalcAdapter(Adapter):
                       "device_type": "gpu" if device.type == "cuda" else "cpu"}
             model = gmic.GMIC(params)
             weights = Path(opts.get("weights_path") or repo_dir / "models" / f"sample_model_{model_index}.p")
-            try:
-                state = torch.load(str(weights), map_location=device, weights_only=True)
-            except TypeError:  # very old torch without weights_only
-                state = torch.load(str(weights), map_location=device)
-            model.load_state_dict(state, strict=False)
+            model.load_state_dict(mg_common.safe_torch_load(torch, weights, device), strict=False)
             model = model.to(device)
         model.eval()
 
@@ -179,10 +175,12 @@ class MgMassCalcAdapter(Adapter):
                     "malignant_prob": round(malignant, 4),
                     "image_shape": list(img.shape),
                     "n_regions": len(regions),
-                    "source": views[view].source,
+                    "image_id": views[view].image_id,
                 }
 
         result = {
+            **views.identity(),
+            "excluded_images": views.excluded,
             "per_view": per_view,
             "findings": findings,
             "max_malignant_prob": max(v["malignant_prob"] for v in per_view.values()),

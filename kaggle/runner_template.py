@@ -101,12 +101,18 @@ def main() -> int:
         inputs = find_inputs(dataset_dir)
     print(f"found {len(inputs)} input(s) under {dataset_dir}")
 
-    manifest = {"model_id": MODEL_ID, "module_id": MODULE_ID or None, "dataset": DATASET_SLUG, "runs": []}
+    from medimg_kaggle.pseudonym import is_ephemeral, key_id, pseudonymize, scrub
+
+    # No original paths in the manifest: cases are keyed pseudonyms of the
+    # dataset-relative path (recomputable locally with MEDIMG_PSEUDONYM_KEY).
+    manifest = {"model_id": MODEL_ID, "module_id": MODULE_ID or None, "dataset": DATASET_SLUG,
+                "pseudonym_key_id": key_id(), "pseudonym_key_ephemeral": is_ephemeral(), "runs": []}
     for input_path in inputs:
         rel = input_path.relative_to(dataset_dir)
-        case_id = "__".join(rel.parts).removesuffix(".gz").removesuffix(".nii") or "root"
+        case_id = pseudonymize(rel.as_posix(), "case")
         case_output_dir = KAGGLE_OUTPUT_ROOT / case_id
-        entry = {"input": str(input_path), "output_dir": str(case_output_dir)}
+        redact = {str(input_path): f"<{case_id}>", str(dataset_dir): "<dataset>", rel.as_posix(): f"<{case_id}>"}
+        entry = {"case_id": case_id, "output_dir": case_id}
         try:
             if MODULE_ID:
                 dom = domain_for_modality(input_modality(input_path))
@@ -119,18 +125,19 @@ def main() -> int:
                 sidecar = input_path.parent / (input_path.name.split(".")[0] + ".order.json")
                 order = json.loads(sidecar.read_text()) if sidecar.exists() else None
                 entry["order_provided"] = order is not None
-                entry["metadata"] = run_module(MODULE_ID, input_path, output_dir=case_output_dir, order=order)
+                metadata = run_module(MODULE_ID, input_path, output_dir=case_output_dir, order=order)
+                entry["metadata"] = json.loads(scrub(json.dumps(metadata, default=str), redact))
                 entry["status"] = "ok"
             else:
                 result = adapter.run(input_path, case_output_dir)
                 entry["status"] = "ok"
-                entry["output_path"] = str(result.output_path)
-                entry["metadata"] = result.metadata
+                entry["output_path"] = scrub(str(result.output_path), redact)
+                entry["metadata"] = json.loads(scrub(json.dumps(result.metadata, default=str), redact))
         except Exception as exc:  # noqa: BLE001 - record and continue to next case
             entry["status"] = "error"
-            entry["error"] = f"{type(exc).__name__}: {exc}"
-            entry["traceback"] = traceback.format_exc()
-            print(f"error processing {input_path}: {exc}", file=sys.stderr)
+            entry["error"] = scrub(f"{type(exc).__name__}: {exc}", redact)
+            entry["traceback"] = scrub(traceback.format_exc(), redact)
+            print(f"error processing {case_id}: {entry['error']}", file=sys.stderr)
         manifest["runs"].append(entry)
 
     manifest_path = KAGGLE_OUTPUT_ROOT / "manifest.json"

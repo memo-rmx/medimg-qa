@@ -125,24 +125,63 @@ def compare_density(current: dict[str, Any] | None, prior: dict[str, Any] | None
             "change": "increased" if delta > 0 else "decreased" if delta < 0 else "unchanged", "delta": delta}
 
 
+_IDENTITY_KEYS = ("patient_pid", "study_pid", "pseudonym_key_id")
+
+
+def _identity(summary: dict[str, Any], label: str) -> dict[str, str]:
+    """Pseudonymous identity of a summary; mass_calc and density parts must agree."""
+    from .mg_common import PatientMismatchError
+
+    parts = [p for p in (summary.get("mass_calc"), summary.get("density")) if p]
+    ids = {tuple(p.get(k) for k in _IDENTITY_KEYS) for p in parts}
+    if not ids or any(None in i or "" in i for i in ids):
+        raise PatientMismatchError(
+            f"{label} result has no patient_pid/study_pid/pseudonym_key_id: cannot verify it is the same patient"
+        )
+    if len(ids) > 1:
+        raise PatientMismatchError(f"{label} mass/calc and density results come from different studies")
+    return dict(zip(_IDENTITY_KEYS, ids.pop()))
+
+
+def check_same_patient(current: dict[str, str], prior: dict[str, str]) -> None:
+    """Raise PatientMismatchError unless both are different studies of one patient."""
+    from .mg_common import PatientMismatchError
+
+    if current["pseudonym_key_id"] != prior["pseudonym_key_id"]:
+        raise PatientMismatchError(
+            "current and prior pseudonyms were made with different keys; set the same "
+            "MEDIMG_PSEUDONYM_KEY for both runs to compare them"
+        )
+    if current["patient_pid"] != prior["patient_pid"]:
+        raise PatientMismatchError("prior study belongs to a different patient (PatientID mismatch)")
+    if current["study_pid"] == prior["study_pid"]:
+        raise PatientMismatchError("prior is the same study as the current one (StudyInstanceUID match)")
+
+
 def _summary_from_json(path: Path) -> dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
     if "mass_calc" in data or "density" in data:
-        return {"mass_calc": data.get("mass_calc") or {}, "density": data.get("density")}
+        return {"mass_calc": data.get("mass_calc") or {}, "density": data.get("density"), "study": None}
     if "birads_density" in data:
-        return {"mass_calc": {}, "density": data}
-    return {"mass_calc": data, "density": None}
+        return {"mass_calc": {}, "density": data, "study": None}
+    return {"mass_calc": data, "density": None, "study": None}
 
 
 def _summarize(path: Path, opts: dict[str, Any], with_density: bool, label: str) -> dict[str, Any]:
     """Load a saved MG result JSON, or run the MG models on a study directory/file."""
+    from . import mg_common
+
     if path.is_file() and path.suffix.lower() == ".json":
         return _summary_from_json(path)
+    study = mg_common.load_study(path, required=mg_common.VIEWS if with_density else (),
+                                 **mg_common.study_opts(opts))
     base = Path(opts.get("output_dir") or tempfile.mkdtemp(prefix="mg_prior_")) / label
-    model_opts = {k: v for k, v in opts.items() if k not in {"output_dir", "prior_path", "views", *_RUNNER_OPTS}}
-    summary = {"mass_calc": run_mass_calc(path, output_dir=base / "mass_calc", **model_opts), "density": None}
+    model_opts = {k: v for k, v in opts.items()
+                  if k not in {"output_dir", "prior_path", "study", "view_overrides", "prior_view_overrides", *_RUNNER_OPTS}}
+    summary = {"mass_calc": run_mass_calc(path, output_dir=base / "mass_calc", study=study, **model_opts),
+               "density": None, "study": study}
     if with_density:
-        summary["density"] = run_density(path, output_dir=base / "density", **model_opts)
+        summary["density"] = run_density(path, output_dir=base / "density", study=study, **model_opts)
     return summary
 
 
@@ -153,6 +192,9 @@ def run_prior_comparison(study_path: Path | str, **opts: Any) -> dict[str, Any]:
     analysed with mg_mass_calc and optionally mg_density) or a JSON result
     saved by those modules. ``prior_path`` can also come from the order
     sidecar (``order['prior_path']``), so Kaggle jobs need no runner change.
+    Both must be different studies of the same patient (keyed pseudonyms of
+    PatientID/StudyInstanceUID, same MEDIMG_PSEUDONYM_KEY); otherwise
+    PatientMismatchError. Outputs carry pseudonyms only, never paths.
     """
     order = opts.get("order") or {}
     prior_path = opts.get("prior_path") or order.get("prior_path")
@@ -163,7 +205,14 @@ def run_prior_comparison(study_path: Path | str, **opts: Any) -> dict[str, Any]:
         prior_path = study_path.parent / prior_path  # sidecar paths relative to the study
     with_density = bool(opts.get("with_density", True))
     current = _summarize(study_path, opts, with_density, "current")
-    prior = _summarize(prior_path, opts, with_density, "prior")
+    prior_opts = {**opts, "view_overrides": opts.get("prior_view_overrides")}
+    prior = _summarize(prior_path, prior_opts, with_density, "prior")
+    cur_id, pri_id = _identity(current, "current"), _identity(prior, "prior")
+    check_same_patient(cur_id, pri_id)
+    cur_study, pri_study = current["study"], prior["study"]
+    if cur_study and pri_study and cur_study.study_date and pri_study.study_date \
+            and pri_study.study_date >= cur_study.study_date:
+        raise ValueError("prior study is not older than the current study (StudyDate)")
 
     matches = compare_findings(
         current["mass_calc"], prior["mass_calc"],
@@ -189,7 +238,8 @@ def run_prior_comparison(study_path: Path | str, **opts: Any) -> dict[str, Any]:
         "matches": matches,
         "density": density,
         "issues": issues,
-        "prior_path": str(prior_path),
+        **cur_id,
+        "prior_study_pid": pri_id["study_pid"],
         "note": "Matching uses normalized positions without registration; radiologist review required.",
     }
     if opts.get("output_dir"):

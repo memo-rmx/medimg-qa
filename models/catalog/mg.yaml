@@ -11,8 +11,12 @@
 # are committed inside the GitHub repositories and fall under the repository
 # LICENSE. huggingface.co was not reachable from the verification
 # environment, so Mammo-CLIP's HF checkpoint pages were not re-read.
-# models flagged non_commercial/gated are refused by the MG modules unless
-# called with allow_restricted=True (src/medimg_kaggle/qa/mg_common.py).
+# license_source: URL(s) of the upstream LICENSE / model card the weight terms
+# were read from; license_verified: date of that check (same contract as
+# models/catalog/common.yaml and qa.license_audit). Models flagged
+# non_commercial/gated are refused by the MG modules unless allowed with
+# allow_non_commercial / allow_gated (or MEDIMG_ALLOW_NON_COMMERCIAL=1 /
+# MEDIMG_ALLOW_GATED=1), see mg_common.check_model_license.
 
 models:
   - id: mg_density_model
@@ -24,9 +28,10 @@ models:
     weights_source: "committed in the repo: saved_models/BreastDensity_BaselineBreastModel/model.p (cnn) and saved_models/BreastDensity_BaselineHistogramModel/model.p (histogram); PyTorch state_dicts converted from TensorFlow"
     license_code: BSD-2-Clause
     license_weights: "BSD-2-Clause - weights are distributed in the same repository under its LICENSE (https://github.com/nyukat/breast_density_classifier/blob/master/LICENSE); no separate weight license or model card exists. Trained on NYU private screening data (Wu et al., ICASSP 2018, arXiv:1711.03674)."
-    license_sources:
+    license_source:
       - https://github.com/nyukat/breast_density_classifier/blob/master/LICENSE
       - https://github.com/nyukat/breast_density_classifier/blob/master/README.md
+    license_verified: "2026-11-03"
     license_flags: [none]
     approx_vram_gb: unknown
     pip_install: "not on PyPI: git clone --depth 1 https://github.com/nyukat/breast_density_classifier && pip install torch numpy pydicom"
@@ -45,9 +50,10 @@ models:
     weights_source: "committed in the repo: models/sample_model_{1..5}.p (5 GMIC-ResNet-18 models; ensemble supported upstream)"
     license_code: AGPL-3.0
     license_weights: "AGPL-3.0 - weights are distributed in the same repository under its LICENSE (https://github.com/nyukat/GMIC/blob/master/LICENSE); no separate weight license or model card. Strong copyleft incl. network use: offering it as a service obliges source disclosure of the combined work."
-    license_sources:
+    license_source:
       - https://github.com/nyukat/GMIC/blob/master/LICENSE
       - https://github.com/nyukat/GMIC/blob/master/README.md
+    license_verified: "2026-11-03"
     license_flags: [custom]
     approx_vram_gb: unknown
     pip_install: "not on PyPI: git clone --depth 1 https://github.com/nyukat/GMIC && pip install torch torchvision numpy pydicom"
@@ -66,8 +72,9 @@ models:
     weights_source: "https://huggingface.co/shawn24/Mammo-CLIP (Pre-trained-checkpoints/, Downstream-checkpoints/ fold 0)"
     license_code: CC-BY-NC-SA-4.0
     license_weights: "CC BY-NC-SA 4.0 per the repository README 'License and Copyright' section: non-commercial research/education only; commercial use incl. model deployment is prohibited. HF model card not re-read (huggingface.co unreachable during verification)."
-    license_sources:
+    license_source:
       - https://github.com/batmanlab/Mammo-CLIP/blob/main/README.md#license-and-copyright
+    license_verified: "2026-11-03"
     license_flags: [non_commercial]
     approx_vram_gb: unknown
     pip_install: "not on PyPI: git clone https://github.com/batmanlab/Mammo-CLIP"
@@ -75,4 +82,4 @@ models:
       Only candidate found that separates masses from calcifications with
       released weights. NOT wired into any module and refused by default by
       mg_common.check_model_license (non_commercial); an opt-in port would
-      need allow_restricted=True.
+      need allow_non_commercial=True / MEDIMG_ALLOW_NON_COMMERCIAL=1.
