@@ -55,7 +55,7 @@ SYNTH_STUDY_UID = "2.25.1234"
 def _save(path: Path, data, zooms=(1.0, 1.0, 1.0), affine=None, uid: str | None = SYNTH_STUDY_UID) -> Path:
     """Save a synthetic NIfTI plus (by default) a dcm2niix-style JSON sidecar with a synthetic UID.
 
-    The study-identity check is mandatory by default, so test inputs carry a sidecar.
+    Pass ``uid=None`` to emulate anonymised inputs without sidecar.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     affine = np.diag([*zooms, 1.0]) if affine is None else np.asarray(affine, dtype=float)
@@ -609,11 +609,10 @@ def test_unsupported_format_without_simpleitk(tmp_path, monkeypatch, suffix):
     for name in ["t1c", "t1", "t2", "flair"]:
         (study / f"case_{name}{suffix}").write_bytes(b"x")
     with pytest.raises(UnsupportedFormatError, match="Install SimpleITK"):
-        BrainTumorAdapter().run(study, tmp_path / "out", predict_fn=_tumor_predict, require_study_uid=False)
+        BrainTumorAdapter().run(study, tmp_path / "out", predict_fn=_tumor_predict)
     (study / "brain.nrrd").write_bytes(b"x")
     with pytest.raises(UnsupportedFormatError, match="not supported by this backend"):
-        SynthSegAdapter().run(study / "brain.nrrd", tmp_path / "out", backend="freesurfer",
-                              require_study_uid=False)
+        SynthSegAdapter().run(study / "brain.nrrd", tmp_path / "out", backend="freesurfer")
 
 
 def test_lst_converts_plain_nii_to_gz(tmp_path, monkeypatch):
@@ -671,44 +670,95 @@ def test_study_instance_uid_consistent_and_not_leaked(tmp_path):
     assert "1.2.3.4.5.6789" not in json.dumps(res)
 
 
-def test_study_instance_uid_required_by_default(tmp_path):
+def test_study_instance_uid_partial_warns_or_required_opt_in(tmp_path):
     study = _brats_study(tmp_path / "study")
     for name in ["t1", "t2", "flair"]:
         (study / f"case_{name}.json").unlink()
     _uid(study / "case_t1c.nii.gz", "1.2.3")
-    # mandatory by default: missing sidecars are rejected without any option
-    with pytest.raises(StudyMismatchError, match="required but missing"):
-        run_module("rm_brain_tumor", study, output_dir=tmp_path / "out", predict_fn=_tumor_predict)
+    # default: not blocking, flagged as partial with a review issue
+    res = run_module("rm_brain_tumor", study, output_dir=tmp_path / "out", predict_fn=_tumor_predict)
+    assert res["metadata"]["study_uid_check"] == "partial"
+    assert "study_identity_unverified" in [i["type"] for i in res["issues"]]
+    # strict mode only on explicit opt-in
     with pytest.raises(StudyMismatchError, match="required but missing"):
         run_module("rm_brain_tumor", study, output_dir=tmp_path / "out", predict_fn=_tumor_predict,
                    require_study_uid=True)
-    # only an explicit opt-out relaxes it
-    res = run_module("rm_brain_tumor", study, output_dir=tmp_path / "out", predict_fn=_tumor_predict,
-                     require_study_uid=False)
-    assert res["metadata"]["study_uid_check"] == "partial"
 
 
-def test_check_same_study_requires_uid_by_default(tmp_path):
-    img = _save(tmp_path / "t1.nii.gz", np.zeros((2, 2, 2)), uid=None)
+def test_check_same_study_statuses(tmp_path):
+    a = _save(tmp_path / "a_t1.nii.gz", np.zeros((2, 2, 2)), uid=None)
+    b = _save(tmp_path / "b_flair.nii.gz", np.zeros((2, 2, 2)), uid=None)
+    out = rm_common.check_same_study({"t1": a, "flair": b})
+    assert out["status"] == "unverified" and out["warning"]
     with pytest.raises(StudyMismatchError, match="required but missing"):
-        rm_common.check_same_study({"t1": img})
-    assert rm_common.check_same_study({"t1": img}, require=False) == {"status": "not_available"}
-    assert rm_common.require_study_uid({}) is True
-    assert rm_common.require_study_uid({"require_study_uid": None}) is True
-    assert rm_common.require_study_uid({"require_study_uid": False}) is False
+        rm_common.check_same_study({"t1": a, "flair": b}, require=True)
+    assert rm_common.require_study_uid({}) is False
+    assert rm_common.require_study_uid({"require_study_uid": True}) is True
 
 
-@pytest.mark.parametrize("module", RM_MODULES)
-def test_rm_modules_reject_inputs_without_study_uid(tmp_path, monkeypatch, module):
+def _no_uid_study(tmp_path, monkeypatch, module):
+    """Multi-sequence synthetic study whose sequences carry no StudyInstanceUID sidecar."""
     monkeypatch.setenv("MEDIMG_ACCEPT_NONCOMMERCIAL", "1")
-    _fake_run(monkeypatch, lambda cmd: pytest.fail("must not run upstream without identity"))
+    if module == "rm_brain_tumor":
+        study, opts = _brats_study(tmp_path / "study"), {"predict_fn": _tumor_predict}
+    elif module == "rm_prostate_pirads":
+        study, opts = _prostate_study(tmp_path / "study"), {"predict_fn": _softmax_fn}
+    else:
+        study, opts = _ms_study(tmp_path, monkeypatch)[0], {"device": "cpu"}
+    for sidecar in study.glob("*.json"):
+        sidecar.unlink()
+    return study, opts
+
+
+MULTI_SEQ = ["rm_brain_tumor", "rm_prostate_pirads", "rm_ms_lesions"]
+
+
+@pytest.mark.parametrize("module", MULTI_SEQ)
+def test_multisequence_without_uids_is_unverified_not_blocked(tmp_path, monkeypatch, module):
+    study, opts = _no_uid_study(tmp_path, monkeypatch, module)
+    res = run_module(module, study, output_dir=tmp_path / "out", **opts)
+    assert res["metadata"]["study_uid_check"] == "unverified"
+    assert res["metadata"]["study_uid_warning"]
+    issue = next(i for i in res["issues"] if i["type"] == "study_identity_unverified")
+    assert issue["status"] == "unverified"
+
+
+@pytest.mark.parametrize("module", MULTI_SEQ)
+def test_multisequence_with_different_uids_rejected(tmp_path, monkeypatch, module):
+    study, opts = _no_uid_study(tmp_path, monkeypatch, module)
+    images = sorted(p for p in study.iterdir() if p.name.endswith(".nii.gz"))
+    for i, img in enumerate(images):
+        _uid(img, "2.25.111" if i else "2.25.222")
+    with pytest.raises(StudyMismatchError, match="different studies"):
+        run_module(module, study, output_dir=tmp_path / "out", **opts)
+
+
+@pytest.mark.parametrize("suffix", [".nii.gz", ".mgz"])
+def test_synthseg_single_volume_needs_no_uid(tmp_path, monkeypatch, suffix):
+    """Anonymised single volume (NIfTI or MGZ, no JSON sidecar) is processed."""
     study = tmp_path / "study"
-    names = {"rm_synthseg_volumetry": ["t1"], "rm_brain_tumor": ["case_t1c", "case_t1", "case_t2", "case_flair"],
-             "rm_prostate_pirads": ["pt_t2w", "pt_adc", "pt_hbv"], "rm_ms_lesions": ["t1w", "flair"]}[module]
-    for n in names:
-        _save(study / f"{n}.nii.gz", np.zeros((4, 4, 4)), uid=None)
-    with pytest.raises(StudyMismatchError, match="required but missing"):
-        run_module(module, study, output_dir=tmp_path / "out", predict_fn=_tumor_predict)
+    study.mkdir()
+    img = study / f"t1{suffix}"
+    data = np.zeros((4, 4, 4), dtype=np.float32)
+    cls = nib.MGHImage if suffix == ".mgz" else nib.Nifti1Image
+    nib.save(cls(data, np.eye(4)), str(img))
+    assert not list(study.glob("*.json"))
+
+    def side_effect(cmd):
+        out = {cmd[i]: cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i].startswith("--")}
+        Path(out["--vol"]).write_text(VOL_CSV)
+        Path(out["--qc"]).write_text(QC_CSV)
+        _save(Path(out["--o"]), np.zeros((4, 4, 4)), uid=None)
+
+    calls = _fake_run(monkeypatch, side_effect)
+    res = run_module("rm_synthseg_volumetry", study, output_dir=tmp_path / "out", backend="freesurfer")
+    assert calls and res["icv_cm3"] == 1500.0
+    assert res["metadata"]["study_uid_check"] == "not_applicable"
+    assert res["metadata"]["input_format"] == suffix
+    assert "study_identity_unverified" not in [i["type"] for i in res["issues"]]
+    # also via a direct file path
+    res = run_module("rm_synthseg_volumetry", img, output_dir=tmp_path / "out2", backend="freesurfer")
+    assert res["metadata"]["study_uid_check"] == "not_applicable"
 
 
 def test_prostate_rejects_far_apart_sequences(tmp_path, monkeypatch):

@@ -21,6 +21,18 @@ DISCLAIMER = "Apoyo para investigación/QA; requiere revisión por radiólogo. N
 DEFAULT_QC_THRESHOLD = 0.65
 
 
+def _study_identity_issues(md: dict[str, Any]) -> list[dict[str, Any]]:
+    """Review prompt when the same-study origin of a multi-sequence input is not (fully) verified."""
+    if md.get("study_uid_check") not in ("unverified", "partial"):
+        return []
+    return [{
+        "type": "study_identity_unverified",
+        "status": md["study_uid_check"],
+        "message": "No se pudo verificar (StudyInstanceUID ausente) que todas las secuencias sean del mismo "
+                   "estudio: confirmar antes de usar el resultado.",
+    }]
+
+
 def _output_dir(output_dir: Path | str | None, prefix: str) -> Path:
     return Path(output_dir) if output_dir else Path(tempfile.mkdtemp(prefix=prefix))
 
@@ -106,7 +118,7 @@ def run_brain_tumor(study_path: Path | str, output_dir: Path | str | None = None
     out = _output_dir(output_dir, "rm_brain_tumor_")
     result = BrainTumorAdapter().run(Path(study_path), out, **opts)
     vols = result.metadata["volumes_cm3"]
-    issues = []
+    issues = _study_identity_issues(result.metadata)
     if vols["whole_tumor"] > 0:
         issues.append({
             "type": "tumor_detected",
@@ -142,7 +154,7 @@ def run_prostate_pirads(study_path: Path | str, output_dir: Path | str | None = 
         }
         for les in md["lesions"]
         if les["likelihood"] >= review_threshold
-    ]
+    ] + _study_identity_issues(md)
     return {
         "outputs": md["outputs"],
         "case_likelihood": md["case_likelihood"],
@@ -198,7 +210,7 @@ def run_ms_lesions(study_path: Path | str, output_dir: Path | str | None = None,
     out = _output_dir(output_dir, "rm_ms_lesions_")
     result = LstAiAdapter().run(Path(study_path), out, **opts)
     md = result.metadata
-    issues = []
+    issues = _study_identity_issues(md)
     prior_comparison = None
     if prior_count is not None or prior_identity is not None:
         prior_comparison = ms_prior_comparison(md["lesion_count"], prior_count, identity, prior_identity)

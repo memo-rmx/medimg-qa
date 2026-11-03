@@ -9,10 +9,12 @@ Safety checks shared by the adapters:
 
 * ``check_same_study``: every sequence must come from the same DICOM study
   (``StudyInstanceUID`` read from dcm2niix/BIDS JSON sidecars when present).
-  The UID itself is never copied into results. Mandatory by default: a
-  sequence without UID is rejected unless ``require_study_uid=False``.
+  The UID itself is never copied into results. Differing UIDs are rejected;
+  missing UIDs are reported as ``unverified``/``partial`` (warning, not
+  blocking) unless ``require_study_uid=True``. Single-volume inputs skip it.
 * ``check_prior_identity``: a prior study (follow-up comparisons) must carry
-  a pseudonymised ``identity`` block of the same patient and another study.
+  a pseudonymised ``identity`` block of the same patient and another study
+  (strict: mandatory for any longitudinal comparison).
 * ``check_spatial_match``: same grid (shape, spacing, orientation, affine)
   for models that need voxel-aligned channels.
 * ``prepare_image``: per-backend file formats; anything else is converted to
@@ -192,14 +194,22 @@ def study_uid(path: Path) -> str | None:
     return str(uid).strip() or None
 
 
-def check_same_study(seqs: Mapping[str, Path], require: bool = True) -> dict[str, Any]:
-    """Validate that all sequences share one StudyInstanceUID.
+def check_same_study(seqs: Mapping[str, Path], require: bool = False) -> dict[str, Any]:
+    """Multi-sequence check: all sequences must share one StudyInstanceUID *when known*.
 
-    Returns ``{"status": "consistent" | "partial" | "not_available"}`` (the
-    UID is deliberately not returned). Raises StudyMismatchError when UIDs
-    differ, or (by default, ``require=True``) when any sequence lacks one.
-    The check is mandatory unless the caller disables it explicitly with
-    ``require=False`` (adapters: ``require_study_uid=False``).
+    Only for studies made of several volumes that must come from one study
+    (BraTS, PI-CAI, LST-AI). Single-volume inputs (SynthSeg) do not call it.
+
+    * UIDs that differ -> StudyMismatchError (always).
+    * all sequences carry the same UID -> ``status="consistent"``.
+    * some carry a UID, others none -> ``status="partial"`` + ``warning``.
+    * none carries a UID (anonymised NIfTI without sidecar) ->
+      ``status="unverified"`` + ``warning``; not blocking.
+
+    ``require=True`` (adapter option ``require_study_uid=True``, opt-in) turns
+    any missing UID into a StudyMismatchError. The UID itself is never
+    returned. Strict identity is enforced for longitudinal comparisons
+    (``check_prior_identity``), not here.
     """
     uids = {name: study_uid(p) for name, p in seqs.items()}
     known = {u for u in uids.values() if u}
@@ -219,14 +229,17 @@ def check_same_study(seqs: Mapping[str, Path], require: bool = True) -> dict[str
             "(<image>.json with StudyInstanceUID) next to each image."
         )
     if not known:
-        return {"status": "not_available"}
-    return {"status": "partial" if missing else "consistent", "missing": missing}
+        return {"status": "unverified", "missing": missing,
+                "warning": "no StudyInstanceUID sidecar: same-study origin of the sequences not verified"}
+    if missing:
+        return {"status": "partial", "missing": missing,
+                "warning": f"StudyInstanceUID missing for {missing}: same-study origin only partly verified"}
+    return {"status": "consistent", "missing": []}
 
 
 def require_study_uid(opts: Mapping[str, Any]) -> bool:
-    """Adapter option ``require_study_uid``: True unless explicitly set to False."""
-    value = opts.get("require_study_uid", True)
-    return True if value is None else bool(value)
+    """Adapter option ``require_study_uid`` (opt-in, default False) for multi-sequence studies."""
+    return bool(opts.get("require_study_uid", False))
 
 
 #: A DICOM UID in clear text (digits separated by dots, e.g. ``1.2.840.113619...``).

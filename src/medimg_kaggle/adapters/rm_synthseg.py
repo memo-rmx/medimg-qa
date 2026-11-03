@@ -25,10 +25,8 @@ from typing import Any
 
 from .base import Adapter, RunResult
 from .rm_common import (
-    check_same_study,
     image_suffix,
     prepare_image,
-    require_study_uid,
     run_command,
     single_image,
     which,
@@ -100,7 +98,8 @@ class SynthSegAdapter(Adapter):
     def run(self, input_path: Path, output_dir: Path, **opts: Any) -> RunResult:
         """Only the final segmentation is written to ``output_dir``.
 
-        Format conversion and the --vol/--qc CSVs (whose ``subject`` column
+        Single-volume input: no StudyInstanceUID / JSON sidecar is required
+        (anonymised NIfTI/MGZ are accepted). Format conversion and the --vol/--qc CSVs (whose ``subject`` column
         holds the input path) stay in a temporary directory that is removed.
         """
         input_path = Path(input_path)
@@ -110,7 +109,6 @@ class SynthSegAdapter(Adapter):
         output_dir.mkdir(parents=True, exist_ok=True)
 
         source = single_image(input_path, preferred=("t1", "t1w", "mprage", "flair", "t2"))
-        study = check_same_study({"image": source}, require=require_study_uid(opts))
         seg = output_dir / OUTPUT_NAME
         with tempfile.TemporaryDirectory(prefix="synthseg_") as tmp:
             tmp_dir = Path(tmp)
@@ -129,7 +127,8 @@ class SynthSegAdapter(Adapter):
             "backend": "freesurfer" if cmd[0] == "mri_synthseg" else "repo",
             "input_format": image_suffix(source),
             "converted_to_nifti": image_suffix(source) not in SYNTHSEG_FORMATS,
-            "study_uid_check": study["status"],
+            # single volume: nothing to cross-check, no UID/sidecar needed (anonymised NIfTI/MGZ OK)
+            "study_uid_check": "not_applicable",
             "robust": bool(opts.get("robust", True)),
             "parc": bool(opts.get("parc", False)),
             "volumes_mm3": volumes,

@@ -157,6 +157,7 @@ class LstAiAdapter(Adapter):
             "input_formats": sorted({image_suffix(p) for p in sources.values()}),
             "converted_to_nifti": sorted(k for k, p in sources.items() if image_suffix(p) not in LST_FORMATS),
             "study_uid_check": study["status"],
+            "study_uid_warning": study.get("warning"),
             "outputs": outputs,
             "upstream": UPSTREAM,
         }

@@ -235,6 +235,7 @@ class PicaiBaselineAdapter(Adapter):
             "sequences_used": list(SEQUENCE_PATTERNS),
             "input_formats": sorted({image_suffix(p) for p in sources.values()}),
             "study_uid_check": study["status"],
+            "study_uid_warning": study.get("warning"),
             "spatial_check": "passed",
             "outputs": {"detection_map": out_path.name},
             "license_note": "weights: research/non-commercial (PI-CAI, CC BY-NC 4.0)",
