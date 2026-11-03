@@ -25,6 +25,7 @@ def test_bundled_job_dir_can_load_catalog(tmp_path):
         cwd=job_dir,
         capture_output=True,
         text=True,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr
     assert "wasserth/TotalSegmentator" in proc.stdout

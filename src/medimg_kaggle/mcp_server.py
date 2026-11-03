@@ -9,7 +9,8 @@ from __future__ import annotations
 from typing import Any
 
 from .catalog import list_models as _list_models
-from .jobs import generate_job, job_status as _job_status, push_job
+from .jobs import generate_job, push_job
+from .jobs import job_status as _job_status
 
 
 def build_server() -> Any:

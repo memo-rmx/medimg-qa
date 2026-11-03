@@ -5,8 +5,8 @@ from __future__ import annotations
 from ..catalog import list_models
 from .base import Adapter, RunResult
 from .stubs import StubAdapter
-from .totalsegmentator import TotalSegmentatorAdapter
 from .torchxrayvision_adapter import RxChestAdapter
+from .totalsegmentator import TotalSegmentatorAdapter
 
 #: Explicit real adapters, keyed by catalog model id. Every other id falls
 #: back to StubAdapter.
@@ -41,10 +41,10 @@ def registered_real_adapters() -> list[str]:
 __all__ = [
     "Adapter",
     "RunResult",
+    "RxChestAdapter",
     "StubAdapter",
     "TotalSegmentatorAdapter",
-    "RxChestAdapter",
     "get_adapter",
-    "registered_real_adapters",
     "list_models",
+    "registered_real_adapters",
 ]

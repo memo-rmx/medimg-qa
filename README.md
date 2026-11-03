@@ -122,6 +122,12 @@ automatizarlo.
   decisiones clínicas sin **revisión humana por personal cualificado**. Los
   modelos no están validados clínicamente a través de este puente.
 
+## Estado del CI
+
+Este proyecto utiliza GitHub Actions para Integración Continua (CI). En cada push o pull request a la rama `main`, se ejecutan las pruebas (`pytest`) y el linter (`ruff`).
+
+Puedes ver el estado actual del CI en la pestaña **Actions** del repositorio en GitHub, o haciendo clic en el *badge* que aparecerá al fusionar el PR.
+
 ## Pruebas
 
 ```sh
