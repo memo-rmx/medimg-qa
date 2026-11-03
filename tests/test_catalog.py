@@ -1,9 +1,9 @@
 from medimg_kaggle.catalog import CatalogError, get_model, list_models, mcp_tools
 
 
-def test_list_models_has_21_entries():
+def test_list_models_has_medmlx_and_new_entries():
     models = list_models()
-    assert len(models) == 21
+    assert len(models) >= 21
     ids = [m["id"] for m in models]
     assert len(ids) == len(set(ids))
 

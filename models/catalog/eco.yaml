@@ -1,0 +1,42 @@
+# Catalog entries for modality ECO (ecografia / ultrasound, US). No MedMLX
+# package covers this modality today; these are new SUPPORT-skeleton
+# candidates only. Fields are "unknown" when no source fact or
+# well-established public knowledge backs them - do not guess. Always
+# re-verify licenses before any commercial or clinical use. license_flags:
+# non_commercial | gated | custom | none (none = permissive OSI license such
+# as Apache-2.0/MIT/BSD with no extra restriction known).
+
+models:
+  - id: echonet_dynamic
+    medmlx_package: null
+    name: "EchoNet-Dynamic (left ventricular ejection fraction from echo video)"
+    modality: ECO (apical-4-chamber transthoracic echocardiogram video)
+    task: regression + segmentation (left ventricular ejection fraction, EDV/ESV tracing)
+    upstream_repo: https://github.com/echonet/dynamic
+    weights_source: "pretrained weights distributed by the Stanford EchoNet team alongside the repo/paper, gated behind a research data-use agreement for the associated EchoNet-Dynamic video dataset"
+    license_code: unknown (check repository LICENSE file)
+    license_weights: "research-use license tied to the EchoNet-Dynamic dataset's data-use agreement - verify current terms before any commercial or clinical use"
+    license_flags: [custom, non_commercial]
+    approx_vram_gb: unknown
+    pip_install: "git clone https://github.com/echonet/dynamic.git  # PyTorch"
+    notes: >
+      Well-known academic benchmark model; candidate for the eco_echo_ef QA
+      module, marked low maturity (ECO is priority P3 for this skeleton and
+      has not been integrated/validated here).
+
+  - id: thyroid_tirads_model
+    medmlx_package: null
+    name: "Thyroid nodule TI-RADS scoring from ultrasound"
+    modality: ECO (thyroid ultrasound, B-mode)
+    task: classification/scoring (ACR TI-RADS-like nodule risk category)
+    upstream_repo: unknown
+    weights_source: unknown
+    license_code: unknown
+    license_weights: unknown
+    license_flags: [custom]
+    approx_vram_gb: unknown
+    pip_install: unknown
+    notes: >
+      No vetted open candidate identified with enough confidence to name
+      here; several published research pipelines exist but none selected.
+      Candidate for the eco_thyroid_tirads QA module.

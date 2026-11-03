@@ -16,8 +16,24 @@ def _cmd_list_models(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_list_modules(args: argparse.Namespace) -> int:
+    from .modules import list_modules
+
+    for m in list_modules():
+        print(f"{m['id']:<26} {m['modality']:<7} {m['priority']:<3} {m['status']:<12} {','.join(m.get('models') or [])}")
+    return 0
+
+
 def _cmd_generate_job(args: argparse.Namespace) -> int:
-    out_dir = generate_job(args.model, args.dataset, args.out, title=args.title)
+    model = args.model
+    if args.module and not model:
+        from .modules import get_module
+
+        models = get_module(args.module).get("models") or []
+        model = models[0] if models else "totalsegmentator"
+    if not model:
+        raise SystemExit("generate-job needs --model or --module")
+    out_dir = generate_job(model, args.dataset, args.out, title=args.title, module_id=args.module)
     print(f"generated job at {out_dir}")
     return 0
 
@@ -41,9 +57,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("list-models", help="list cataloged models").set_defaults(func=_cmd_list_models)
+    sub.add_parser("list-modules", help="list QA modules").set_defaults(func=_cmd_list_modules)
 
     p_gen = sub.add_parser("generate-job", help="generate a Kaggle job directory")
-    p_gen.add_argument("--model", required=True, help="catalog model id")
+    p_gen.add_argument("--model", default=None, help="catalog model id")
+    p_gen.add_argument("--module", default=None, help="QA module id (models/modules.yaml)")
     p_gen.add_argument("--dataset", required=True, help="Kaggle dataset slug, e.g. user/dataset")
     p_gen.add_argument("--out", required=True, help="job output directory, e.g. jobs/my-job")
     p_gen.add_argument("--title", default=None, help="Kaggle kernel title")

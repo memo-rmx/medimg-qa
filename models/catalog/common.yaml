@@ -1,0 +1,155 @@
+# Catalog entries that are cross-modality or modality-agnostic (not specific
+# to one of TC/RM/RX/MG/ECO). Moved from the original flat
+# models/catalog.yaml (see git history). Also holds the shared
+# `medmlx_mcp_tools` list (not modality-specific). Fields are "unknown" when
+# no source fact or well-established public knowledge backs them - do not
+# guess. Always re-verify licenses before any commercial or clinical use.
+# license_flags: non_commercial | gated | custom | none (none = permissive
+# OSI license such as Apache-2.0/MIT/BSD with no extra restriction known).
+
+medmlx_mcp_tools:
+  - runtime_info
+  - list_packages
+  - list_models
+  - list_checkpoints
+  - describe_model
+  - model_readiness
+  - prepare_model
+  - run_model
+  - get_job
+  - list_jobs
+  - cancel_job
+  - memory_status
+  - list_dicom_series
+  - convert_dicom
+  - summarize_output
+  - preview_output
+
+models:
+  - id: biomedparse
+    medmlx_package: biomedparse-mlx
+    name: BioMedParse v2 (Microsoft)
+    modality: multi-modal (CT, MRI, X-ray, pathology, etc. via text-prompted segmentation)
+    task: text-prompted segmentation of 3D volumes and 2D images
+    upstream_repo: https://github.com/microsoft/BiomedParse
+    weights_source: huggingface.co/MedMLX/biomedparse-v2-mlx (MLX port)
+    license_code: "Apache-2.0 AND MIT AND BSD-3-Clause (MedMLX port only)"
+    license_weights: "unknown exact terms for v2; Microsoft's original BiomedParse has historically been distributed under a Microsoft Research (non-commercial) license - VERIFY current HF model card before any commercial use"
+    license_flags: [custom, non_commercial]
+    approx_vram_gb: unknown
+    pip_install: "git clone https://github.com/microsoft/BiomedParse.git  # no PyPI package; PyTorch"
+    notes: >
+      Medium confidence on the non-commercial flag - inherited from Microsoft's
+      typical research-license pattern for similar releases (e.g. LLaVA-Med,
+      BiomedCLIP); re-check the actual BioMedParse v2 license file before use.
+
+  - id: flexible-unet
+    medmlx_package: flexible-unet-mlx
+    name: FlexibleUNet (EfficientNet-B2 encoder)
+    modality: RGB endoscopy video frames
+    task: segmentation (surgical tool segmentation)
+    upstream_repo: https://github.com/Project-MONAI/MONAI
+    weights_source: huggingface.co/MedMLX/flexible-unet-effnetb2-mlx; upstream weights via MONAI Model Zoo "endoscopic_tool_segmentation" bundle
+    license_code: Apache-2.0
+    license_weights: Apache-2.0 (MONAI Model Zoo bundles are generally Apache-2.0; confirm per-bundle metadata.json)
+    license_flags: [none]
+    approx_vram_gb: unknown
+    pip_install: "pip install 'monai[all]'"
+    notes: "monai.networks.nets.FlexibleUNet; fetch weights with `python -m monai.bundle download endoscopic_tool_segmentation`."
+
+  - id: mlxradiomics
+    medmlx_package: mlxradiomics
+    name: Radiomics feature/voxel-map extraction
+    modality: CT / MRI (any volumetric modality + mask)
+    task: radiomics feature extraction
+    upstream_repo: https://github.com/AIM-Harvard/pyradiomics
+    weights_source: none (classical feature extraction, no learned weights)
+    license_code: Apache-2.0
+    license_weights: none (no weights)
+    license_flags: [none]
+    approx_vram_gb: unknown
+    pip_install: pip install pyradiomics
+    notes: pyradiomics is CPU-based (no GPU needed); well suited to Kaggle CPU-only runs if GPU quota is scarce.
+
+  - id: radimagenet
+    medmlx_package: radimagenet-mlx
+    name: RadImageNet encoders (ResNet50, DenseNet121, Inception family)
+    modality: radiology images generally (CT/MRI/US/X-ray 2D)
+    task: feature extraction / classification backbone
+    upstream_repo: https://github.com/BMEII-AI/RadImageNet
+    weights_source: huggingface.co/MedMLX/radimagenet-mlx (MLX port); upstream released as Keras/TensorFlow .h5 checkpoints, not originally PyTorch
+    license_weights: "available only under a data-use agreement from the RadImageNet authors (radimagenet.com); research/non-commercial use - verify current terms"
+    license_code: "Apache-2.0 AND MIT (MedMLX port only)"
+    license_flags: [custom, gated]
+    approx_vram_gb: unknown
+    pip_install: unknown
+    notes: >
+      Upstream reference weights are TensorFlow/Keras, not PyTorch; community
+      PyTorch ports exist but are unofficial. Request access via
+      https://www.radimagenet.com for the original checkpoints.
+
+  - id: sam3
+    medmlx_package: sam3-mlx
+    name: SAM 3 (Segment Anything Model 3, Meta)
+    modality: general images (not medical-specific); used here for promptable segmentation
+    task: promptable segmentation (text/box/point), image and video
+    upstream_repo: https://github.com/facebookresearch/sam3
+    weights_source: huggingface.co/mlx-community/sam3-image (MLX port, 3.4GB); original Meta PyTorch checkpoints are gated behind an access request on Hugging Face
+    license_code: "LicenseRef-SAM (SAM License) AND MIT (CLIP/open_clip tokenizer code)"
+    license_weights: "SAM License - royalty-free but with Meta's acceptable-use terms; gated access request required for Meta's original PyTorch checkpoints"
+    license_flags: [custom, gated]
+    approx_vram_gb: 12
+    pip_install: "unknown exact PyPI name; install per https://github.com/facebookresearch/sam3 (gated checkpoint download via Meta/HF)"
+    notes: approx_vram_gb (~12GB) is MLX peak memory at 1008px on Apple Silicon, not a CUDA figure.
+
+  - id: segresnet
+    medmlx_package: segresnet-mlx
+    name: MONAI SegResNet (BraTS / renal CECT / whole-body CT variants)
+    modality: MRI (BraTS) / CT (renal CECT, whole-body)
+    task: segmentation (brain tumor, renal structures, whole-body anatomy)
+    upstream_repo: https://github.com/Project-MONAI/MONAI
+    weights_source: huggingface.co/MedMLX/segresnet-brats-mlx, MedMLX/segresnet-renal-cect-mlx, MedMLX/segresnet-wholebody-mlx; upstream via MONAI Model Zoo "brats_mri_segmentation" and related bundles
+    license_code: Apache-2.0
+    license_weights: Apache-2.0 (confirm bundle metadata.json)
+    license_flags: [none]
+    approx_vram_gb: unknown
+    pip_install: "pip install 'monai[all]'"
+    notes: >
+      Fetch bundles with `python -m monai.bundle download <bundle_name>`, e.g.
+      brats_mri_segmentation. The BraTS MRI bundle backs the rm_brain_tumor QA
+      module; it spans both CT and MRI so it is filed here rather than under
+      tc/rm.
+
+  - id: mlx-generate-ctmr
+    medmlx_package: mlx-generate-ctmr
+    name: NVIDIA NV-Generate (CT/MR synthesis, MAISI-family)
+    modality: CT and MRI (brain and general)
+    task: synthetic 3D CT/MRI generation (with optional ControlNet mask conditioning)
+    upstream_repo: "unknown exact GitHub repo; strongly resembles NVIDIA's MAISI (Medical AI for Synthetic Imaging) released via MONAI Model Zoo/NGC - verify before relying on this mapping"
+    weights_source: huggingface.co/MedMLX/mlx-generate-ctmr (MLX port); upstream nvidia/NV-Generate-CT and related repos on Hugging Face/NGC
+    license_code: Apache-2.0
+    license_weights: "general MR model explicitly stated under NVIDIA's noncommercial terms; CT/mask/MR-brain variant terms unknown - verify per-folder model card"
+    license_flags: [custom, non_commercial]
+    approx_vram_gb: 27.9
+    pip_install: "pip install 'monai[all]'  # tentative - verify bundle name (e.g. maisi_ct_generative) against current MONAI Model Zoo"
+    notes: >
+      approx_vram_gb is MLX peak memory for the CT config (256^3, ControlNet,
+      four-window decode) on Apple Silicon; MR-brain variant measured 23.8GB.
+      Not CUDA/PyTorch figures - use as rough guidance only.
+
+  - id: medgemma
+    medmlx_package: "(MedVLM bridge, not a standalone MedMLX package)"
+    name: MedGemma
+    modality: multi-modal (medical images + text)
+    task: vision-language (report generation, visual Q&A)
+    upstream_repo: https://huggingface.co/google/medgemma-4b-it (and other MedGemma HF checkpoints)
+    weights_source: Hugging Face (google org), gated behind acceptance of Health AI Developer Foundations (HAI-DEF) terms
+    license_code: Health AI Developer Foundations (HAI-DEF) terms
+    license_weights: Health AI Developer Foundations (HAI-DEF) terms; gated on Hugging Face
+    license_flags: [gated, custom]
+    approx_vram_gb: unknown
+    pip_install: "pip install transformers accelerate  # requires HF account + accepting HAI-DEF license to download gated weights"
+    notes: >
+      MedMLX does not port MedGemma to MLX; it bridges to a separate MedVLM
+      environment (provisional, numerical accuracy unqualified per MedMLX
+      docs). On Kaggle, run upstream MedGemma directly via transformers.

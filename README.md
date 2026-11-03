@@ -131,3 +131,43 @@ pytest tests/ -q
 Las pruebas usan mocks (módulo `totalsegmentator` simulado, `subprocess`
 simulado) y, si `numpy`/`nibabel` están instalados, un NIfTI sintético
 mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
+
+
+## Sistema de QA / segunda opinión (soporte)
+
+> **Aviso:** esto es una herramienta de **apoyo para investigación y control de calidad**. **No es un dispositivo médico**, no está validado clínicamente ni aprobado por ninguna autoridad sanitaria, y **no reemplaza el criterio del radiólogo**: todo resultado debe ser revisado por un radiólogo antes de cualquier uso. Ningún estudio ni informe real sale de la clínica sin **desidentificación** previa (DICOM y texto). Respete la licencia de cada modelo (`license_flags`: `non_commercial`, `gated`, `custom` = revisar términos).
+
+- Catálogo por modalidad: `models/catalog/{tc,rm,rx,mg,eco,common}.yaml` (las 21 entradas de MedMLX + nuevas; lo no verificado figura como `unknown`).
+- Registro de módulos: `models/modules.yaml` (prioridad P1: TC, RX tórax, QA técnico y de informes; P2: RM, MG y resto de RX; P3: ECO).
+- Implementados: `tc_organ_volumes` (TotalSegmentator + volúmenes), `rx_chest` (TorchXRayVision), `common_technical_qa` (cabeceras DICOM vs orden: modalidad, región, lateralidad, descripción de serie), `common_report_qa` (reglas sobre texto desidentificado en español: lateralidad derecho/izquierdo, hallazgos críticos sin constancia de comunicación, pregunta clínica respondida; gancho LLM desactivado por defecto).
+- Kaggle: `medimg-kaggle generate-job --module rx_chest --dataset usuario/ds --out jobs/x`; el runner enruta por `Modality` DICOM (CT→tc, MR→rm, CR/DX→rx, MG→mg, US→eco) y marca como `skipped` lo que no corresponde.
+- CLI: `medimg-kaggle list-modules`. MCP: `list_modules`, `run_qa(module, study, dry_run=True)`.
+
+| Módulo | Modalidad | Prioridad | Estado | Modelos |
+|---|---|---|---|---|
+| `tc_organ_volumes` | tc | P1 | implemented | totalsegmentator |
+| `tc_lung_nodules` | tc | P1 | stub | lung-nodule |
+| `tc_critical` | tc | P1 | stub | rsna_ich, rsna_pe, rsna_pneumothorax |
+| `tc_cac` | tc | P1 | stub | coronary_calcium |
+| `tc_bmd` | tc | P1 | stub | opportunistic_bmd |
+| `rx_chest` | rx | P1 | implemented | torchxrayvision |
+| `common_technical_qa` | common | P1 | implemented | — |
+| `common_report_qa` | common | P1 | implemented | — |
+| `rm_synthseg_volumetry` | rm | P2 | stub | synthseg |
+| `rm_brain_tumor` | rm | P2 | stub | segresnet |
+| `rm_prostate_pirads` | rm | P2 | stub | picai_baseline |
+| `rm_ms_lesions` | rm | P2 | stub | ms_lesion_seg |
+| `mg_density` | mg | P2 | stub | mg_density_model |
+| `mg_mass_calc` | mg | P2 | stub | mg_mass_calc_model |
+| `mg_prior_comparison` | mg | P2 | stub | — |
+| `rx_tubes_lines` | rx | P2 | stub | tube_line_position |
+| `rx_fracture` | rx | P2 | stub | fracture_detection_rx |
+| `rx_bone_age` | rx | P2 | stub | rsna_bone_age |
+| `rx_cobb` | rx | P2 | stub | cobb_angle_rx |
+| `rx_leg_length` | rx | P2 | stub | leg_length_rx |
+| `rx_knee_kl` | rx | P2 | stub | knee_kl_rx |
+| `rx_ped_acetabular` | rx | P2 | stub | ped_acetabular_rx |
+| `common_prior_comparison` | common | P2 | stub | — |
+| `eco_technical_qa` | eco | P3 | stub | — |
+| `eco_thyroid_tirads` | eco | P3 | stub | thyroid_tirads_model |
+| `eco_echo_ef` | eco | P3 | stub | echonet_dynamic |

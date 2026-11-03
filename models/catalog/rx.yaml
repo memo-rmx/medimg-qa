@@ -1,0 +1,154 @@
+# Catalog entries for modality RX (radiografia simple / plain radiographs:
+# CR/DX). Moved from the original flat models/catalog.yaml (see git history)
+# plus new SUPPORT-skeleton candidates. Fields are "unknown" when no source
+# fact or well-established public knowledge backs them - do not guess.
+# Always re-verify licenses before any commercial or clinical use.
+# license_flags: non_commercial | gated | custom | none (none = permissive
+# OSI license such as Apache-2.0/MIT/BSD with no extra restriction known).
+
+models:
+  - id: flexray
+    medmlx_package: flexray-mlx
+    name: FleXray
+    modality: radiographs (X-ray)
+    task: segmentation (anatomical structures in radiographs)
+    upstream_repo: "unknown (no GitHub repo named in source material; only an HF weights snapshot is referenced: huggingface.co/VictorButoi/flexray)"
+    weights_source: huggingface.co/MedMLX/flexray-mlx (MLX port); upstream snapshot huggingface.co/VictorButoi/flexray
+    license_code: "Apache-2.0 AND MIT AND BSD-3-Clause (MedMLX port only)"
+    license_weights: unknown
+    license_flags: [custom]
+    approx_vram_gb: unknown
+    pip_install: unknown
+    notes: Author name (Victor Butoi, known medical-imaging/MIT researcher) suggests an academic project; no confirmed public PyTorch repo found in sources.
+
+  # --- New SUPPORT-skeleton candidates ---
+
+  - id: torchxrayvision
+    medmlx_package: null
+    name: "TorchXRayVision DenseNet (chest X-ray multi-pathology classifier)"
+    modality: RX (frontal chest X-ray, CR/DX)
+    task: classification (multi-label chest pathology probabilities, e.g. pneumothorax, cardiomegaly, effusion)
+    upstream_repo: https://github.com/mlmed/torchxrayvision
+    weights_source: "auto-downloaded on first use by xrv.models.DenseNet(weights=...) (e.g. 'densenet121-res224-all'), cached locally by the package; no manual staging needed if internet is enabled"
+    license_code: Apache-2.0
+    license_weights: "Apache-2.0 for the library; individual pretrained weight sets are each trained on a specific public dataset (NIH ChestX-ray14, CheXpert, MIMIC-CXR, PadChest, etc.) that carries its own research/data-use terms - verify the source dataset's terms before any commercial or clinical use of a given weight set"
+    license_flags: [custom]
+    approx_vram_gb: unknown
+    pip_install: pip install torchxrayvision
+    notes: >
+      Backs the rx_chest QA module (src/medimg_kaggle/adapters/torchxrayvision_adapter.py).
+      NOT installed in this repo's dev environment by default (kept mocked in
+      tests); install explicitly with `pip install torchxrayvision torch` to
+      run for real.
+
+  - id: rsna_pneumothorax
+    medmlx_package: null
+    name: "SIIM-ACR / RSNA pneumothorax segmentation - competition solutions"
+    modality: RX (frontal chest X-ray)
+    task: segmentation/classification (pneumothorax presence + extent)
+    upstream_repo: "unknown (many independent Kaggle competition solutions; no single canonical maintained repo)"
+    weights_source: unknown
+    license_code: unknown (per-repo)
+    license_weights: unknown
+    license_flags: [custom]
+    approx_vram_gb: unknown
+    pip_install: unknown
+    notes: Candidate model referenced by the tc_critical QA module's pneumothorax check (chest-X-ray pathway), even though it is filed here under RX since that is the modality it actually runs on.
+
+  - id: rsna_bone_age
+    medmlx_package: null
+    name: "RSNA Pediatric Bone Age - competition/challenge solutions"
+    modality: RX (left hand/wrist radiograph)
+    task: regression (skeletal bone age estimate)
+    upstream_repo: "unknown (2017 RSNA Pediatric Bone Age Challenge; many independent community repos, no single canonical maintained one selected)"
+    weights_source: unknown
+    license_code: unknown (per-repo)
+    license_weights: unknown
+    license_flags: [custom]
+    approx_vram_gb: unknown
+    pip_install: unknown
+    notes: Candidate model for the rx_bone_age QA module.
+
+  - id: tube_line_position
+    medmlx_package: null
+    name: "Tube/line position detection on chest X-ray"
+    modality: RX (frontal/portable chest X-ray)
+    task: detection/classification (ETT, CVC, NG tube tip position, malposition flags)
+    upstream_repo: unknown
+    weights_source: unknown
+    license_code: unknown
+    license_weights: unknown
+    license_flags: [custom]
+    approx_vram_gb: unknown
+    pip_install: unknown
+    notes: Candidate model for the rx_tubes_lines QA module; no upstream selected yet.
+
+  - id: fracture_detection_rx
+    medmlx_package: null
+    name: "Fracture detection on plain radiographs"
+    modality: RX (any skeletal radiograph)
+    task: detection (acute fracture localization)
+    upstream_repo: unknown
+    weights_source: unknown
+    license_code: unknown
+    license_weights: unknown
+    license_flags: [custom]
+    approx_vram_gb: unknown
+    pip_install: unknown
+    notes: Candidate model for the rx_fracture QA module; no upstream selected yet.
+
+  - id: cobb_angle_rx
+    medmlx_package: null
+    name: "Cobb angle estimation (scoliosis)"
+    modality: RX (standing spine AP radiograph)
+    task: regression/landmark detection (Cobb angle)
+    upstream_repo: unknown
+    weights_source: unknown
+    license_code: unknown
+    license_weights: unknown
+    license_flags: [custom]
+    approx_vram_gb: unknown
+    pip_install: unknown
+    notes: Candidate model for the rx_cobb QA module; no upstream selected yet.
+
+  - id: leg_length_rx
+    medmlx_package: null
+    name: "Leg length discrepancy measurement"
+    modality: RX (standing full-length lower-limb radiograph / scanogram)
+    task: landmark detection + measurement (leg length discrepancy)
+    upstream_repo: unknown
+    weights_source: unknown
+    license_code: unknown
+    license_weights: unknown
+    license_flags: [custom]
+    approx_vram_gb: unknown
+    pip_install: unknown
+    notes: Candidate model for the rx_leg_length QA module; no upstream selected yet.
+
+  - id: knee_kl_rx
+    medmlx_package: null
+    name: "Knee osteoarthritis Kellgren-Lawrence (KL) grading"
+    modality: RX (weight-bearing knee radiograph)
+    task: classification (KL grade 0-4)
+    upstream_repo: unknown
+    weights_source: unknown
+    license_code: unknown
+    license_weights: unknown
+    license_flags: [custom]
+    approx_vram_gb: unknown
+    pip_install: unknown
+    notes: Candidate model for the rx_knee_kl QA module; no upstream selected yet.
+
+  - id: ped_acetabular_rx
+    medmlx_package: null
+    name: "Pediatric acetabular index measurement (hip dysplasia screening)"
+    modality: RX (pediatric AP pelvis radiograph)
+    task: landmark detection + measurement (acetabular index)
+    upstream_repo: unknown
+    weights_source: unknown
+    license_code: unknown
+    license_weights: unknown
+    license_flags: [custom]
+    approx_vram_gb: unknown
+    pip_install: unknown
+    notes: Candidate model for the rx_ped_acetabular QA module; no upstream selected yet.

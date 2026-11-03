@@ -50,7 +50,33 @@ def build_server() -> Any:
         """Check a pushed Kaggle kernel's status."""
         return _job_status(slug)
 
+    @mcp.tool()
+    def list_modules() -> list[dict[str, Any]]:
+        """List QA modules (id, modality, priority, status, models)."""
+        from .modules import list_modules as _lm
+
+        return [{k: m.get(k) for k in ("id", "modality", "priority", "status", "models", "description")} for m in _lm()]
+
+    @mcp.tool()
+    def run_qa(module: str, study: str, dry_run: bool = True) -> dict[str, Any]:
+        """Plan (dry_run, default) or run locally an implemented QA module on a study path."""
+        return run_qa_impl(module, study, dry_run=dry_run)
+
     return mcp
+
+
+def run_qa_impl(module: str, study: str, dry_run: bool = True) -> dict[str, Any]:
+    from .modules import get_module, registered_implementations, run_module
+
+    entry = get_module(module)
+    implemented = module in registered_implementations()
+    plan = {"module": module, "study": study, "modality": entry.get("modality"),
+            "models": entry.get("models") or [], "implemented": implemented, "dry_run": dry_run}
+    if dry_run:
+        return plan
+    if not implemented:
+        return {**plan, "error": "module is a stub; not runnable"}
+    return {**plan, "result": run_module(module, study)}
 
 
 def main() -> None:

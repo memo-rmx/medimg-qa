@@ -1,0 +1,201 @@
+# Registry of radiology QA / second-opinion SUPPORT modules.
+#
+# This is a research-only decision-support skeleton, NOT a medical device.
+# Every module's output requires human review by a qualified radiologist
+# before any clinical use (see README.md).
+#
+# Fields:
+#   id: stable module identifier, used by `run_module`/CLI/MCP.
+#   modality: tc (CT) | rm (MRI) | rx (plain radiograph) | mg (mammography)
+#             | eco (ultrasound) | common (modality-agnostic QA)
+#   priority: P1 (first wave) | P2 (second wave) | P3 (lowest maturity/eco)
+#   status: implemented | stub
+#   models: list of models/catalog/*.yaml ids this module uses (empty list
+#           for rule-based modules that need no learned model)
+#   description: one-line summary of what the module checks/produces
+
+modules:
+  # --- P1 ---
+  - id: tc_organ_volumes
+    modality: tc
+    priority: P1
+    status: implemented
+    models: [totalsegmentator]
+    description: Whole-body CT organ segmentation (TotalSegmentator) and per-label volumes (cm3) via nibabel.
+
+  - id: tc_lung_nodules
+    modality: tc
+    priority: P1
+    status: stub
+    models: [lung-nodule]
+    description: Lung nodule detection on chest CT with size follow-up comparison against a prior study.
+
+  - id: tc_critical
+    modality: tc
+    priority: P1
+    status: stub
+    models: [rsna_ich, rsna_pe, rsna_pneumothorax]
+    description: Critical/urgent findings triage on CT (intracranial hemorrhage, pulmonary embolism, pneumothorax).
+
+  - id: tc_cac
+    modality: tc
+    priority: P1
+    status: stub
+    models: [coronary_calcium]
+    description: Coronary artery calcium segmentation and Agatston-like scoring from CT.
+
+  - id: tc_bmd
+    modality: tc
+    priority: P1
+    status: stub
+    models: [opportunistic_bmd]
+    description: Opportunistic bone mineral density estimation from routine CT (osteoporosis risk flag).
+
+  - id: rx_chest
+    modality: rx
+    priority: P1
+    status: implemented
+    models: [torchxrayvision]
+    description: Chest X-ray multi-pathology screening via TorchXRayVision DenseNet.
+
+  - id: common_technical_qa
+    modality: common
+    priority: P1
+    status: implemented
+    models: []
+    description: DICOM header technical QA (Modality, BodyPartExamined, Laterality, SeriesDescription) vs the study order, via pydicom.
+
+  - id: common_report_qa
+    modality: common
+    priority: P1
+    status: implemented
+    models: []
+    description: Rule-based QA of de-identified Spanish report text (laterality mismatch, undocumented critical findings, clinical question coverage).
+
+  # --- P2 ---
+  - id: rm_synthseg_volumetry
+    modality: rm
+    priority: P2
+    status: stub
+    models: [synthseg]
+    description: Whole-brain parcellation and volumetry from brain MRI via SynthSeg.
+
+  - id: rm_brain_tumor
+    modality: rm
+    priority: P2
+    status: stub
+    models: [segresnet]
+    description: Brain tumor segmentation on MRI (BraTS-style, MONAI SegResNet).
+
+  - id: rm_prostate_pirads
+    modality: rm
+    priority: P2
+    status: stub
+    models: [picai_baseline]
+    description: Prostate MRI lesion detection/classification (PI-RADS-like likelihood), PI-CAI baseline.
+
+  - id: rm_ms_lesions
+    modality: rm
+    priority: P2
+    status: stub
+    models: [ms_lesion_seg]
+    description: Multiple sclerosis lesion segmentation and load estimation on brain MRI.
+
+  - id: mg_density
+    modality: mg
+    priority: P2
+    status: stub
+    models: [mg_density_model]
+    description: Mammographic breast density classification (BI-RADS a/b/c/d).
+
+  - id: mg_mass_calc
+    modality: mg
+    priority: P2
+    status: stub
+    models: [mg_mass_calc_model]
+    description: Mammographic mass and microcalcification cluster detection.
+
+  - id: mg_prior_comparison
+    modality: mg
+    priority: P2
+    status: stub
+    models: []
+    description: Comparison of current mammogram findings against a prior study (new/stable/resolved findings).
+
+  - id: rx_tubes_lines
+    modality: rx
+    priority: P2
+    status: stub
+    models: [tube_line_position]
+    description: Tube and line position check on chest X-ray (ETT, CVC, NG tube malposition flags).
+
+  - id: rx_fracture
+    modality: rx
+    priority: P2
+    status: stub
+    models: [fracture_detection_rx]
+    description: Acute fracture detection on plain radiographs.
+
+  - id: rx_bone_age
+    modality: rx
+    priority: P2
+    status: stub
+    models: [rsna_bone_age]
+    description: Pediatric skeletal bone age estimation from a hand/wrist radiograph.
+
+  - id: rx_cobb
+    modality: rx
+    priority: P2
+    status: stub
+    models: [cobb_angle_rx]
+    description: Cobb angle measurement for scoliosis on a standing spine radiograph.
+
+  - id: rx_leg_length
+    modality: rx
+    priority: P2
+    status: stub
+    models: [leg_length_rx]
+    description: Leg length discrepancy measurement on a standing lower-limb radiograph.
+
+  - id: rx_knee_kl
+    modality: rx
+    priority: P2
+    status: stub
+    models: [knee_kl_rx]
+    description: Knee osteoarthritis Kellgren-Lawrence grading from a weight-bearing knee radiograph.
+
+  - id: rx_ped_acetabular
+    modality: rx
+    priority: P2
+    status: stub
+    models: [ped_acetabular_rx]
+    description: Pediatric acetabular index measurement for hip dysplasia screening.
+
+  - id: common_prior_comparison
+    modality: common
+    priority: P2
+    status: stub
+    models: []
+    description: Generic current-vs-prior study comparison helper shared across modalities.
+
+  # --- P3 (lowest maturity) ---
+  - id: eco_technical_qa
+    modality: eco
+    priority: P3
+    status: stub
+    models: []
+    description: Ultrasound technical QA (probe/preset, labeled laterality/site, image quality flags). Low maturity.
+
+  - id: eco_thyroid_tirads
+    modality: eco
+    priority: P3
+    status: stub
+    models: [thyroid_tirads_model]
+    description: Thyroid nodule TI-RADS-like scoring from ultrasound. Low maturity.
+
+  - id: eco_echo_ef
+    modality: eco
+    priority: P3
+    status: stub
+    models: [echonet_dynamic]
+    description: Left ventricular ejection fraction estimation from echocardiogram video (EchoNet-Dynamic). Low maturity.

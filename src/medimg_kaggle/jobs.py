@@ -14,7 +14,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RUNNER_TEMPLATE = PROJECT_ROOT / "kaggle" / "runner_template.py"
 KERNEL_METADATA_TEMPLATE = PROJECT_ROOT / "kaggle" / "kernel-metadata.json"
 PACKAGE_SRC = PROJECT_ROOT / "src" / "medimg_kaggle"
-CATALOG_YAML = PROJECT_ROOT / "models" / "catalog.yaml"
+CATALOG_DIR = PROJECT_ROOT / "models" / "catalog"
+MODULES_YAML = PROJECT_ROOT / "models" / "modules.yaml"
 
 
 class JobError(Exception):
@@ -27,6 +28,7 @@ def generate_job(
     out_dir: Path | str,
     *,
     title: str | None = None,
+    module_id: str | None = None,
 ) -> Path:
     """Create a self-contained Kaggle job directory for ``model_id`` over ``dataset``.
 
@@ -46,6 +48,9 @@ def generate_job(
     ).replace(
         'DATASET_SLUG = os.environ.get("MEDIMG_DATASET", "REPLACE_WITH_DATASET_SLUG")',
         f'DATASET_SLUG = os.environ.get("MEDIMG_DATASET", {dataset.split("/")[-1]!r})',
+    ).replace(
+        'MODULE_ID = os.environ.get("MEDIMG_MODULE_ID", "")',
+        f'MODULE_ID = os.environ.get("MEDIMG_MODULE_ID", {(module_id or "")!r})',
     )
     (out_dir / "runner.py").write_text(runner_text)
 
@@ -53,7 +58,10 @@ def generate_job(
     if dest_pkg.exists():
         shutil.rmtree(dest_pkg)
     shutil.copytree(PACKAGE_SRC, dest_pkg)
-    shutil.copy2(CATALOG_YAML, out_dir / "catalog.yaml")
+    if (out_dir / "catalog").exists():
+        shutil.rmtree(out_dir / "catalog")
+    shutil.copytree(CATALOG_DIR, out_dir / "catalog")
+    shutil.copy2(MODULES_YAML, out_dir / "modules.yaml")
 
     slug = out_dir.name
     metadata = json.loads(KERNEL_METADATA_TEMPLATE.read_text())
@@ -68,7 +76,7 @@ def generate_job(
     (out_dir / "kernel-metadata.json").write_text(json.dumps(metadata, indent=2))
 
     (out_dir / "job.json").write_text(
-        json.dumps({"model_id": model_id, "dataset": dataset, "catalog_entry": entry}, indent=2)
+        json.dumps({"model_id": model_id, "module_id": module_id, "dataset": dataset, "catalog_entry": entry}, indent=2)
     )
     return out_dir
 

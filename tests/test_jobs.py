@@ -17,7 +17,7 @@ def test_generate_job_creates_expected_files(tmp_path):
     assert (out_dir / "runner.py").exists()
     assert (out_dir / "kernel-metadata.json").exists()
     assert (out_dir / "medimg_kaggle").is_dir()
-    assert (out_dir / "catalog.yaml").exists()
+    assert (out_dir / "catalog").is_dir() and (out_dir / "modules.yaml").exists()
     assert (out_dir / "job.json").exists()
 
     runner_text = (out_dir / "runner.py").read_text()

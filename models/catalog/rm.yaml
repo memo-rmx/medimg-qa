@@ -1,0 +1,60 @@
+# Catalog entries for modality RM (MRI). Moved from the original flat
+# models/catalog.yaml (see git history) plus new SUPPORT-skeleton candidates.
+# Fields are "unknown" when no source fact or well-established public
+# knowledge backs them - do not guess. Always re-verify licenses before any
+# commercial or clinical use. license_flags: non_commercial | gated | custom
+# | none (none = permissive OSI license such as Apache-2.0/MIT/BSD with no
+# extra restriction known).
+
+models:
+  - id: synthseg
+    medmlx_package: synthseg-mlx
+    name: SynthSeg (+ QC)
+    modality: brain MRI or CT (contrast/resolution agnostic)
+    task: segmentation (whole-brain parcellation) + quality control
+    upstream_repo: https://github.com/BBillot/SynthSeg
+    weights_source: huggingface.co/MedMLX/synthseg-mlx (MLX port); upstream weights ship with the SynthSeg repo / FreeSurfer distribution
+    license_code: Apache-2.0
+    license_weights: Apache-2.0
+    license_flags: [none]
+    approx_vram_gb: unknown
+    pip_install: "git clone https://github.com/BBillot/SynthSeg.git  # TensorFlow/Keras, NOT PyTorch; also distributed inside FreeSurfer 7.2+ (`mri_synthseg`)"
+    notes: >
+      IMPORTANT: upstream SynthSeg is TensorFlow/Keras-based, not PyTorch,
+      unlike most other entries in this catalog. On Kaggle, either use the
+      TF repo directly or run `mri_synthseg` from a FreeSurfer container.
+      Backs the rm_synthseg_volumetry QA module.
+
+  # --- New SUPPORT-skeleton candidates ---
+
+  - id: picai_baseline
+    medmlx_package: null
+    name: "PI-CAI baseline (prostate MRI lesion detection/classification)"
+    modality: "RM (multiparametric prostate MRI: T2W, ADC, high-b-value DWI)"
+    task: detection + classification (clinically significant prostate cancer, PI-RADS-like likelihood map)
+    upstream_repo: https://github.com/DIAGNijmegen/picai_baseline
+    weights_source: "released alongside the PI-CAI grand challenge (Grand Challenge/Zenodo); exact current hosting not re-verified here"
+    license_code: unknown (check repository LICENSE file)
+    license_weights: "unknown exact terms; PI-CAI challenge materials have historically been distributed for research use - verify non-commercial status before any commercial/clinical use"
+    license_flags: [custom, non_commercial]
+    approx_vram_gb: unknown
+    pip_install: unknown
+    notes: >
+      Medium confidence on the non_commercial flag, inferred from the
+      challenge's typical research-use distribution pattern, not a direct
+      license-file citation; re-check before relying on it. Candidate model
+      for the rm_prostate_pirads QA module.
+
+  - id: ms_lesion_seg
+    medmlx_package: null
+    name: "Multiple sclerosis (MS) lesion segmentation"
+    modality: RM (brain MRI, typically FLAIR +/- T1/T2)
+    task: segmentation (white-matter MS lesion load / new-lesion detection)
+    upstream_repo: "unknown (candidates include MSSEG/MSSEG-2 challenge nnU-Net-based solutions; no single canonical maintained repo selected yet)"
+    weights_source: unknown
+    license_code: unknown
+    license_weights: unknown
+    license_flags: [custom]
+    approx_vram_gb: unknown
+    pip_install: unknown
+    notes: Candidate model for the rm_ms_lesions QA module; not yet evaluated or selected.

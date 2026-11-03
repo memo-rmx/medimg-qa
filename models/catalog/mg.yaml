@@ -1,0 +1,43 @@
+# Catalog entries for modality MG (mammography). No MedMLX package covers
+# this modality today; these are new SUPPORT-skeleton candidates only.
+# Fields are "unknown" when no source fact or well-established public
+# knowledge backs them - do not guess. Always re-verify licenses before any
+# commercial or clinical use. license_flags: non_commercial | gated | custom
+# | none (none = permissive OSI license such as Apache-2.0/MIT/BSD with no
+# extra restriction known).
+
+models:
+  - id: mg_density_model
+    medmlx_package: null
+    name: "Mammographic breast density classification (BI-RADS a/b/c/d)"
+    modality: MG (screening/diagnostic mammography, CC/MLO views)
+    task: classification (BI-RADS breast density category)
+    upstream_repo: unknown
+    weights_source: unknown
+    license_code: unknown
+    license_weights: unknown
+    license_flags: [custom]
+    approx_vram_gb: unknown
+    pip_install: unknown
+    notes: >
+      Mostly research-only/unknown-license models in this space; no vetted
+      open candidate identified with enough confidence to name here.
+      Candidate for the mg_density QA module.
+
+  - id: mg_mass_calc_model
+    medmlx_package: null
+    name: "Mammographic mass and microcalcification detection"
+    modality: MG (screening/diagnostic mammography, CC/MLO views)
+    task: detection (soft-tissue mass and microcalcification clusters)
+    upstream_repo: unknown
+    weights_source: unknown
+    license_code: unknown
+    license_weights: unknown
+    license_flags: [custom]
+    approx_vram_gb: unknown
+    pip_install: unknown
+    notes: >
+      Mostly research-only/unknown-license models in this space (e.g. public
+      DDSM/CBIS-DDSM-trained detectors); no vetted open candidate identified
+      with enough confidence to name here. Candidate for the mg_mass_calc QA
+      module.
