@@ -184,6 +184,44 @@ class MapOf(Spec):
         return out
 
 
+class Pattern(Spec):
+    """A string that must fully match a fixed regex (e.g. path-free weight identifiers).
+
+    It must also contain no UID and be left unchanged by the generic scrub
+    (no input names, absolute paths or UIDs).
+    """
+
+    def __init__(self, regex: str):
+        self.regex = re.compile(regex)
+
+    def clean(self, value: Any, ctx: _Ctx) -> Any:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not self.regex.fullmatch(value) or _UID_IN_TEXT_RE.search(value):
+            raise _Reject
+        if scrub_text(value, ctx.replacements) != value:
+            raise _Reject
+        return value
+
+
+class OneOf(Spec):
+    """The first of ``specs`` that accepts the value (e.g. a token or a list of tokens)."""
+
+    def __init__(self, *specs: Spec):
+        self.specs = specs
+
+    def clean(self, value: Any, ctx: _Ctx) -> Any:
+        for spec in self.specs:
+            probe = _Ctx(ctx.output_dir, ctx.replacements)
+            try:
+                out = spec.clean(value, probe)
+            except _Reject:
+                continue
+            if probe.redacted == 0:
+                return out
+        raise _Reject
+
+
 def _clean_child(spec: Spec, value: Any, ctx: _Ctx) -> Any:
     try:
         return spec.clean(value, ctx)
@@ -300,7 +338,7 @@ def export_output_path(path: str | Path | None, output_dir: str | Path,
 
 
 __all__ = [
-    "REDACTED", "Spec", "Obj", "ListOf", "MapOf", "enum",
+    "REDACTED", "Spec", "Obj", "ListOf", "MapOf", "Pattern", "OneOf", "enum",
     "NUM", "BOOL", "TOKEN", "TEXT", "PSEUDO", "URL", "DATE", "OUT_PATH",
     "ADAPTER_SCHEMAS", "MODULE_SCHEMAS", "EMPTY_SCHEMA",
     "schema_for", "export_structured", "export_output_path",
