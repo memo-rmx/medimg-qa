@@ -7,12 +7,16 @@ from .base import Adapter, RunResult
 from .stubs import StubAdapter
 from .totalsegmentator import TotalSegmentatorAdapter
 from .torchxrayvision_adapter import RxChestAdapter
+from .mg_density_adapter import MgDensityAdapter
+from .mg_mass_calc_adapter import MgMassCalcAdapter
 
 #: Explicit real adapters, keyed by catalog model id. Every other id falls
 #: back to StubAdapter.
 _REAL_ADAPTERS: dict[str, type[Adapter]] = {
     "totalsegmentator": TotalSegmentatorAdapter,
     "torchxrayvision": RxChestAdapter,
+    "mg_density_model": MgDensityAdapter,
+    "mg_mass_calc_model": MgMassCalcAdapter,
 }
 
 
@@ -44,6 +48,8 @@ __all__ = [
     "StubAdapter",
     "TotalSegmentatorAdapter",
     "RxChestAdapter",
+    "MgDensityAdapter",
+    "MgMassCalcAdapter",
     "get_adapter",
     "registered_real_adapters",
     "list_models",

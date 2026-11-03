@@ -104,23 +104,23 @@ modules:
   - id: mg_density
     modality: mg
     priority: P2
-    status: stub
+    status: implemented
     models: [mg_density_model]
-    description: Mammographic breast density classification (BI-RADS a/b/c/d).
+    description: Mammographic breast density classification (BI-RADS a/b/c/d) from the 4 standard views via the NYU breast_density_classifier (PyTorch).
 
   - id: mg_mass_calc
     modality: mg
     priority: P2
-    status: stub
+    status: implemented
     models: [mg_mass_calc_model]
-    description: Mammographic mass and microcalcification cluster detection.
+    description: Per-view benign/malignant probabilities and saliency-based suspicious regions via NYU GMIC (does not separate masses from calcifications; Mammo-CLIP detectors cataloged as non-commercial opt-in).
 
   - id: mg_prior_comparison
     modality: mg
     priority: P2
-    status: stub
-    models: []
-    description: Comparison of current mammogram findings against a prior study (new/stable/resolved findings).
+    status: implemented
+    models: [mg_mass_calc_model, mg_density_model]
+    description: Comparison of current mammogram findings against a prior study (new/stable/grown/reduced/resolved regions, density change); prior via prior_path or order sidecar.
 
   - id: rx_tubes_lines
     modality: rx

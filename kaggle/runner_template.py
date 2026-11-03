@@ -32,6 +32,10 @@ PIP_REQUIREMENTS = {
     "tc_organ_volumes": ["TotalSegmentator"],
     "rx_chest": ["torchxrayvision"],
     "common_technical_qa": ["pydicom"],
+    # MG: NYU repos are cloned at run time (set MEDIMG_MG_AUTO_CLONE=1 or MEDIMG_*_REPO).
+    "mg_density": ["pydicom", "torch"],
+    "mg_mass_calc": ["pydicom", "torch", "torchvision"],
+    "mg_prior_comparison": ["pydicom", "torch", "torchvision"],
 }
 
 KAGGLE_INPUT_ROOT = Path("/kaggle/input")

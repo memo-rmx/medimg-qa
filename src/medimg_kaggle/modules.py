@@ -94,6 +94,15 @@ def _run_common_report_qa(study_path: Path, **opts: Any) -> dict[str, Any]:
     )
 
 
+def _run_mg(name: str) -> Callable[..., dict[str, Any]]:
+    def _run(study_path: Path, **opts: Any) -> dict[str, Any]:
+        from .qa import mg_qa
+
+        return getattr(mg_qa, name)(study_path, **opts)
+
+    return _run
+
+
 #: Real implementations, keyed by module id. Every other id is a stub that
 #: raises NotImplementedError with a pointer to candidate models.
 _IMPLEMENTATIONS: dict[str, Callable[..., dict[str, Any]]] = {
@@ -101,6 +110,9 @@ _IMPLEMENTATIONS: dict[str, Callable[..., dict[str, Any]]] = {
     "rx_chest": _run_rx_chest,
     "common_technical_qa": _run_common_technical_qa,
     "common_report_qa": _run_common_report_qa,
+    "mg_density": _run_mg("run_density"),
+    "mg_mass_calc": _run_mg("run_mass_calc"),
+    "mg_prior_comparison": _run_mg("run_prior_comparison"),
 }
 
 

@@ -157,9 +157,9 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
 | `rm_brain_tumor` | rm | P2 | stub | segresnet |
 | `rm_prostate_pirads` | rm | P2 | stub | picai_baseline |
 | `rm_ms_lesions` | rm | P2 | stub | ms_lesion_seg |
-| `mg_density` | mg | P2 | stub | mg_density_model |
-| `mg_mass_calc` | mg | P2 | stub | mg_mass_calc_model |
-| `mg_prior_comparison` | mg | P2 | stub | — |
+| `mg_density` | mg | P2 | implemented | mg_density_model |
+| `mg_mass_calc` | mg | P2 | implemented | mg_mass_calc_model |
+| `mg_prior_comparison` | mg | P2 | implemented | mg_mass_calc_model, mg_density_model |
 | `rx_tubes_lines` | rx | P2 | stub | tube_line_position |
 | `rx_fracture` | rx | P2 | stub | fracture_detection_rx |
 | `rx_bone_age` | rx | P2 | stub | rsna_bone_age |
@@ -171,3 +171,10 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
 | `eco_technical_qa` | eco | P3 | stub | — |
 | `eco_thyroid_tirads` | eco | P3 | stub | thyroid_tirads_model |
 | `eco_echo_ef` | eco | P3 | stub | echonet_dynamic |
+
+### Mamografía (MG)
+
+- `mg_density`: densidad BI-RADS a/b/c/d con [nyukat/breast_density_classifier](https://github.com/nyukat/breast_density_classifier) (BSD-2-Clause, pesos incluidos en el repo). Requiere las 4 vistas (L-CC, R-CC, L-MLO, R-MLO), identificadas por `ImageLaterality`/`Laterality` + `ViewPosition`.
+- `mg_mass_calc`: probabilidad benigno/maligno por vista y regiones sospechosas a partir de los mapas de saliencia de [nyukat/GMIC](https://github.com/nyukat/GMIC) (AGPL-3.0, copyleft). **GMIC no distingue masas de calcificaciones.** [Mammo-CLIP](https://github.com/batmanlab/Mammo-CLIP) sí lo hace, pero es CC BY-NC-SA 4.0 (no comercial): está catalogado y bloqueado por defecto (`allow_restricted=True` para habilitar un modelo restringido).
+- `mg_prior_comparison`: compara hallazgos actual vs previo (nuevo/estable/crecido/reducido/resuelto) y cambio de densidad. `prior_path` (estudio o JSON de resultados) por opción o en el sidecar `<estudio>.order.json`. Sin registro de imagen: emparejamiento por posición normalizada.
+- Los repos NYU no están en PyPI: clónelos y pase `repo_dir=` o `MEDIMG_NYU_DENSITY_REPO` / `MEDIMG_GMIC_REPO`; o `auto_clone=True` / `MEDIMG_MG_AUTO_CLONE=1` (nunca se descarga nada por defecto). Preprocesamiento DICOM aproximado al de los autores; no validado clínicamente.
