@@ -7,10 +7,9 @@
   (axis 2 = inferior->superior, i.e. axial slices along the last axis).
 - ``segment``: runs one TotalSegmentator task (per-structure files, ml=False)
   and returns ``{structure_name: mask_path}``.
-- ``pseudonymize`` / ``check_identity``: local copy of the common identity
-  contract (docs/contrato_comun.md, PR #2), stricter for follow-up: a prior
-  is only compared when both sides carry pseudonymized patient and study ids,
-  the patient matches and the studies differ.
+
+Identity and pseudonymization come from the common contract
+(``medimg_kaggle.qa.contract``, docs/contrato_comun.md).
 
 Exception messages and ``reason`` fields never include file paths or file
 names (they may encode patient identifiers).
@@ -21,11 +20,6 @@ lazily so the package stays importable without them.
 
 from __future__ import annotations
 
-import hashlib
-import hmac
-import os
-import re
-import secrets
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -280,69 +274,3 @@ def components(mask: Any, vol: Volume, min_volume_mm3: float = 0.0) -> list[dict
         out.append({"mask": comp, "volume_mm3": vol_mm3, "centroid_ijk": com, "centroid_mm": vol.world(com)})
     return out
 
-
-# --------------------------------------------------------------------------
-# Identity (local helper, same format as the common contract qa/contract.py)
-# --------------------------------------------------------------------------
-IDENTITY_KEYS = ("patient_pseudo_id", "study_pseudo_id")
-PSEUDO_KEY_ENV = "MEDIMG_PSEUDO_KEY"
-_RAW_UID_RE = re.compile(r"^\d+(\.\d+)+$")
-_EPHEMERAL_KEY = secrets.token_bytes(32)
-
-
-class IdentityError(ValueError):
-    """Two studies cannot be compared under the identity contract (message carries no ids)."""
-
-
-def pseudonymize(value: Any, prefix: str = "id", length: int = 16) -> str | None:
-    """Keyed HMAC-SHA256 pseudonym ``<prefix>-<hex>`` (key from ``MEDIMG_PSEUDO_KEY``).
-
-    Without the env key an ephemeral per-process key is used (consistent in
-    one run, unlinkable across runs). Use ``pt`` for patients, ``st`` for studies.
-    """
-    if value is None or str(value).strip() == "":
-        return None
-    env = os.environ.get(PSEUDO_KEY_ENV)
-    key = env.encode() if env else _EPHEMERAL_KEY
-    digest = hmac.new(key, f"{prefix}:{str(value).strip()}".encode(), hashlib.sha256).hexdigest()
-    return f"{prefix}-{digest[:length]}"
-
-
-def looks_like_raw_uid(value: Any) -> bool:
-    """True for values shaped like a DICOM UID (digits and dots), i.e. not pseudonymized."""
-    return bool(_RAW_UID_RE.match(str(value).strip()))
-
-
-def extract_identity(study: Any, side: str) -> dict[str, str]:
-    """Validated ``identity`` block of ``study`` (a result dict or the block itself).
-
-    Raises ``IdentityError`` if it is missing, incomplete or holds raw DICOM UIDs.
-    """
-    block = study.get("identity", study) if isinstance(study, dict) else None
-    if not isinstance(block, dict):
-        raise IdentityError(f"{side}: identity block missing")
-    out = {}
-    for key in IDENTITY_KEYS:
-        value = block.get(key)
-        if value is None or str(value).strip() == "":
-            raise IdentityError(f"{side}: identity.{key} missing")
-        value = str(value).strip()
-        if looks_like_raw_uid(value):
-            raise IdentityError(f"{side}: identity.{key} looks like a raw DICOM UID; pseudonymize it first")
-        out[key] = value
-    return out
-
-
-def check_identity(current: Any, prior: Any) -> dict[str, str]:
-    """Require same patient and a different study before any follow-up comparison."""
-    cur, pri = extract_identity(current, "current"), extract_identity(prior, "prior")
-    if cur["patient_pseudo_id"] != pri["patient_pseudo_id"]:
-        raise IdentityError("current and prior belong to different patients")
-    if cur["study_pseudo_id"] == pri["study_pseudo_id"]:
-        raise IdentityError("current and prior are the same study")
-    return {
-        "status": "verified",
-        "patient_pseudo_id": cur["patient_pseudo_id"],
-        "current_study_pseudo_id": cur["study_pseudo_id"],
-        "prior_study_pseudo_id": pri["study_pseudo_id"],
-    }

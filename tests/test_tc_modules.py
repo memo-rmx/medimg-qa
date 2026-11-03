@@ -15,6 +15,7 @@ pytest.importorskip("scipy")
 from medimg_kaggle.adapters import MonaiLungNoduleAdapter, get_adapter
 from medimg_kaggle.adapters.base import RunResult
 from medimg_kaggle.modules import get_module, run_module
+from medimg_kaggle.qa import contract, export
 from medimg_kaggle.qa.tc import _ct, bmd, cac, critical, lung_nodules
 
 SHAPE = (40, 40, 40)
@@ -524,12 +525,12 @@ def _nodule_fixture(tmp_path):
 @pytest.mark.parametrize(
     "cur,pri,why",
     [
-        (None, PRIOR_ID, "current: identity block missing"),
-        (CUR_ID, None, "prior: identity block missing"),
-        ({"study_pseudo_id": "st-0000000000000002"}, PRIOR_ID, "patient_pseudo_id missing"),
-        (CUR_ID, {"patient_pseudo_id": "pt-00000000000000aa"}, "study_pseudo_id missing"),
+        (None, PRIOR_ID, "missing current.patient_pseudo_id, current.study_pseudo_id"),
+        (CUR_ID, None, "missing prior.patient_pseudo_id, prior.study_pseudo_id"),
+        ({"study_pseudo_id": "st-0000000000000002"}, PRIOR_ID, "missing current.patient_pseudo_id"),
+        (CUR_ID, {"patient_pseudo_id": "pt-00000000000000aa"}, "missing prior.study_pseudo_id"),
         (CUR_ID, {**PRIOR_ID, "patient_pseudo_id": "pt-00000000000000bb"}, "different patients"),
-        (CUR_ID, {**PRIOR_ID, "study_pseudo_id": CUR_ID["study_pseudo_id"]}, "same study"),
+        (CUR_ID, {**PRIOR_ID, "study_pseudo_id": CUR_ID["study_pseudo_id"]}, "same study_pseudo_id"),
         ({**CUR_ID, "study_pseudo_id": "1.2.840.113619.2.55.3"}, PRIOR_ID, "raw DICOM UID"),
         (CUR_ID, {**PRIOR_ID, "patient_pseudo_id": "12345.678"}, "raw DICOM UID"),
     ],
@@ -568,14 +569,14 @@ def test_lung_nodule_prior_path_not_run_when_identity_invalid(tmp_path):
     assert len(fake.calls) == 1  # the prior study was never segmented
 
 
-def test_pseudonymize_format_and_env_key(monkeypatch):
-    monkeypatch.setenv(_ct.PSEUDO_KEY_ENV, "synthetic-test-key")
-    a = _ct.pseudonymize("1.2.3.4", "st")
-    assert a == _ct.pseudonymize("1.2.3.4", "st") and len(a) == 3 + 16 and a.startswith("st-")
-    assert _ct.pseudonymize("SYNTH-1", "pt").startswith("pt-") and not _ct.looks_like_raw_uid(a)
-    monkeypatch.setenv(_ct.PSEUDO_KEY_ENV, "other-key")
-    assert _ct.pseudonymize("1.2.3.4", "st") != a
-    assert _ct.pseudonymize(None, "pt") is None
+def test_lung_nodule_follow_up_accepts_contract_pseudonyms(tmp_path, monkeypatch):
+    monkeypatch.setenv(contract.PSEUDO_KEY_ENV, "synthetic-test-key")
+    pt = contract.pseudonymize("SYNTH-PATIENT", "pt")
+    cur = {"patient_pseudo_id": pt, "study_pseudo_id": contract.pseudonymize("1.2.3.4", "st")}
+    pri = {"patient_pseudo_id": pt, "study_pseudo_id": contract.pseudonymize("1.2.3.5", "st")}
+    ct, fake, prior = _nodule_fixture(tmp_path)
+    out = lung_nodules.run(ct, tmp_path / "o", adapter=fake, prior_nodules=prior, identity=cur, prior_identity=pri)
+    assert out["follow_up"]["status"] == "ok" and out["identity"] == cur
 
 
 SECRET_NAME = "SYNTHPATIENT_1.2.840.99999"
@@ -648,3 +649,98 @@ def test_monai_adapter_errors_never_contain_paths(tmp_path):
     with pytest.raises(RuntimeError) as e:  # runner writes nothing
         MonaiLungNoduleAdapter(runner=lambda *a, **k: None).run(ct, d / "out", bundle_dir=tmp_path / "bundles")
     _assert_no_path(str(e.value), ct)
+
+
+# --------------------------------------------------------------------- export allowlist (qa/export.py)
+def _tc_outputs(tmp_path):
+    """Synthetic outputs of every TC module, in ok / flagged / not_assessable / rejected states."""
+    outs = []
+    ct, fake, prior = _nodule_fixture(tmp_path)
+    shifted = np.eye(4)
+    shifted[0, 3] = 3.0
+    d = tmp_path / "ln"
+    outs += [
+        ("tc_lung_nodules", d / "ok", lung_nodules.run(ct, d / "ok", adapter=fake, prior_nodules={**prior, "identity": PRIOR_ID},
+                                                       identity=CUR_ID, interval_days=180)),
+        ("tc_lung_nodules", d / "rej", lung_nodules.run(ct, d / "rej", adapter=fake, prior_nodules=prior, identity=CUR_ID)),
+        ("tc_lung_nodules", d / "na", lung_nodules.run(ct, d / "na", adapter=FakeTotalSeg({}, mask_affine=shifted))),
+    ]
+    chest, cavity, lung_r, lung_l, med = _chest_phantom()
+    arteries = _box((23, 14, 14), (30, 20, 26))
+    chest[arteries] = 350.0
+    chest[25:29, 15:19, 17:23] = 50.0
+    cpath = _save(chest, tmp_path / "chest.nii.gz")
+    cfake = FakeTotalSeg({"total": {"lung_upper_lobe_right": lung_r, "lung_upper_lobe_left": lung_l},
+                          "trunk_cavities": {"thoracic_cavity": cavity, "mediastinum": med},
+                          "lung_vessels": {"lung_arteries": arteries}})
+    brain_ct = np.full(SHAPE, 30.0)
+    bleed = _ball((20, 20, 25), 6)
+    brain_ct[bleed] = 70.0
+    bpath = _save(brain_ct, tmp_path / "brain.nii.gz")
+    bfake = FakeTotalSeg({"total": {"brain": _ball((20, 20, 20), 15)}, "cerebral_bleed": {"intracerebral_hemorrhage": bleed}})
+    for name, (path, fk) in {"c1": (cpath, cfake), "c2": (bpath, bfake), "c3": (cpath, FakeTotalSeg({}, drop={"brain"}))}.items():
+        outs.append(("tc_critical", tmp_path / name, critical.run(path, tmp_path / name, adapter=fk)))
+    heart_ct = np.full(SHAPE, 40.0)
+    heart_ct[27:29, 20:22, 18:21] = 500.0
+    hpath = _save(heart_ct, tmp_path / "heart.nii.gz")
+    hfake = FakeTotalSeg({"total": {"heart": _ball((20, 20, 20), 8)}})
+    outs += [
+        ("tc_cac", tmp_path / "k1", cac.run(hpath, tmp_path / "k1", adapter=hfake)),
+        ("tc_cac", tmp_path / "k2", cac.run(hpath, tmp_path / "k2", adapter=FakeTotalSeg({}, drop={"heart"}))),
+        ("tc_cac", tmp_path / "k3", cac.run(hpath, tmp_path / "k3", adapter=FakeTotalSeg({"total": {"heart": _ball((20, 20, 20), 8)}},
+                                                                                         drop={"aorta"}))),
+    ]
+    spine, vert = _spine_phantom(body_hu=95.0)
+    spath = _save(spine, tmp_path / "spine.nii.gz")
+    outs += [
+        ("tc_bmd", tmp_path / "b1", bmd.run(spath, tmp_path / "b1", adapter=FakeTotalSeg({"total": {"vertebrae_T12": vert}}))),
+        ("tc_bmd", tmp_path / "b2", bmd.run(spath, tmp_path / "b2", adapter=FakeTotalSeg({"total": {"vertebrae_L1": vert}},
+                                                                                        drop={"aorta"}))),
+        ("tc_bmd", tmp_path / "b3", bmd.run(spath, tmp_path / "b3", adapter=FakeTotalSeg({}, mask_affine=shifted))),
+    ]
+    return outs
+
+
+def test_tc_module_outputs_pass_export_allowlist(tmp_path):
+    outs = _tc_outputs(tmp_path)
+    assert {m for m, _, _ in outs} == {"tc_lung_nodules", "tc_critical", "tc_cac", "tc_bmd"}
+    for mid, out_dir, result in outs:
+        assert mid in export.MODULE_SCHEMAS
+        clean, redacted = export.export_structured(result, export.schema_for(module_id=mid), output_dir=out_dir)
+        assert redacted == 0, (mid, result)
+        assert export.REDACTED not in json.dumps(clean)
+        assert not Path(clean["output_path"]).is_absolute()
+
+
+def test_tc_export_redacts_injected_path_and_uid(tmp_path):
+    uid = "1.2.840.113619.2.55.3.604688119"
+    secret = tmp_path / SECRET_NAME / "ct.nii.gz"
+    for mid, out_dir, result in _tc_outputs(tmp_path)[:1] + _tc_outputs(tmp_path / "x")[3:4]:
+        bad = json.loads(json.dumps({k: v for k, v in result.items()}))
+        bad["output_path"] = str(secret)  # outside the case output dir
+        bad["reason"] = f"failed reading {secret} ({uid})"
+        bad["module"] = uid
+        bad["input_file"] = str(secret)  # not in the allowlist
+        if mid == "tc_lung_nodules":
+            bad["identity"] = {"patient_pseudo_id": uid, "study_pseudo_id": "st-0000000000000002"}
+            bad["nodules"][0]["size_category"] = str(secret)
+        clean, redacted = export.export_structured(bad, export.schema_for(module_id=mid), output_dir=out_dir)
+        dump = json.dumps(clean)
+        assert redacted >= 3
+        assert str(secret) not in dump and SECRET_NAME not in dump and uid not in dump
+        assert "input_file" not in clean and clean["output_path"] == export.REDACTED
+
+
+def test_monai_adapter_metadata_passes_allowlist(tmp_path):
+    ct = _save(np.zeros((4, 4, 4)), tmp_path / "ct.nii.gz")
+    bundle = tmp_path / "bundles" / "lung_nodule_ct_detection" / "configs"
+    bundle.mkdir(parents=True)
+    (bundle / "inference.json").write_text("{}")
+
+    def runner(cmd, **kw):
+        out = Path(cmd[cmd.index("--output_dir") + 1]) / cmd[cmd.index("--output_filename") + 1]
+        out.write_text("[]")
+
+    res = MonaiLungNoduleAdapter(runner=runner).run(ct, tmp_path / "o", bundle_dir=tmp_path / "bundles", device="cpu")
+    clean, redacted = export.export_structured(res.metadata, export.schema_for(model_id="lung-nodule"))
+    assert redacted == 0 and clean["bundle"] == "lung_nodule_ct_detection"

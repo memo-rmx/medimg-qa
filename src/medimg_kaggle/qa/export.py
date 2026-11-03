@@ -213,10 +213,70 @@ _XRV = {"weights": TOKEN, "pathologies": MapOf(NUM), "upstream": URL}
 _IDENTITY = Obj({"patient_pseudo_id": PSEUDO, "study_pseudo_id": PSEUDO})
 _CHANGE = enum("new", "resolved", "increased", "decreased", "stable", "not_measurable")
 
+# --- TC modules (src/medimg_kaggle/qa/tc/) ---
+_TC_BASE = {"module": TOKEN, "requires_radiologist_review": BOOL, "validated": BOOL,
+            "reason": TEXT, "output_path": OUT_PATH}
+_XYZ = ListOf(NUM)
+_TC_NODULE = Obj({
+    "id": NUM, "centroid_mm": _XYZ, "volume_mm3": NUM, "equivalent_diameter_mm": NUM,
+    "long_axis_mm": NUM, "short_axis_mm": NUM, "mean_diameter_mm": NUM, "score": NUM,
+    "size_category": enum("<6mm", "6-8mm", ">8mm"),
+})
+_TC_LUNG_NODULES = Obj({
+    **_TC_BASE,
+    "status": enum("ok", "not_assessable"), "backend": enum("totalseg", "monai"),
+    "nodules": ListOf(_TC_NODULE), "n_nodules": NUM, "lung_centroid_mm": _XYZ,
+    "identity": _IDENTITY,
+    "follow_up_identity": Obj({"status": enum("verified"), "patient_pseudo_id": PSEUDO,
+                               "current_study_pseudo_id": PSEUDO, "prior_study_pseudo_id": PSEUDO}),
+    "follow_up": Obj({
+        "status": enum("ok", "rejected", "not_assessable"), "reason": TEXT,
+        "nodules": ListOf(Obj({
+            "current_id": NUM, "mean_diameter_mm": NUM, "status": enum("new", "grown", "stable", "shrunk"),
+            "prior_id": NUM, "prior_mean_diameter_mm": NUM, "delta_mean_diameter_mm": NUM,
+            "match_distance_mm": NUM, "volume_doubling_time_days": NUM,
+        })),
+        "resolved_prior_ids": ListOf(NUM), "summary": MapOf(NUM), "params": MapOf(NUM),
+        "alignment": TEXT,
+    }),
+})
+_TC_FINDING = Obj({
+    "status": enum("flag", "no_flag", "not_assessable"), "reason": TEXT, "method": TEXT, "covers": TEXT,
+    "threshold_ml": NUM, "intraparenchymal_hemorrhage_ml": NUM,
+    "pleural_air_ml": MapOf(NUM), "flagged_sides": ListOf(enum("right", "left")),
+    "arterial_median_hu": NUM, "n_filling_defects": NUM,
+    "filling_defects": ListOf(Obj({"centroid_mm": _XYZ, "volume_mm3": NUM})),
+    "validated": BOOL, "requires_validation": BOOL, "validation_note": TEXT,
+})
+_TC_CRITICAL = Obj({
+    **_TC_BASE,
+    "findings": Obj({"ich": _TC_FINDING, "pneumothorax": _TC_FINDING, "pe": _TC_FINDING}),
+    "any_flag": BOOL, "requires_validation": ListOf(enum("ich", "pneumothorax", "pe")), "params": MapOf(NUM),
+})
+_TC_CAC = Obj({
+    **_TC_BASE,
+    "status": enum("ok", "not_assessable"), "region": enum("heart", "coronary"),
+    "requires_validation": BOOL, "validation_note": TEXT, "method": TEXT, "heart_median_hu": NUM,
+    "agatston_score": NUM, "agatston_raw_unscaled": NUM, "slice_thickness_mm": NUM, "slice_scaling": TEXT,
+    "calcium_volume_mm3": NUM, "n_lesion_slices": NUM,
+    "category": enum("0 (no detectable CAC)", "1-10 (minimal)", "11-100 (mild)", "101-400 (moderate)", ">400 (severe)"),
+})
+_TC_BMD = Obj({
+    **_TC_BASE,
+    "status": enum("ok", "not_assessable"),
+    "levels": MapOf(Obj({
+        "status": enum("ok", "mask_missing", "mask_geometry_mismatch", "not_in_fov", "roi_too_small"),
+        "reason": TEXT, "mean_hu": NUM, "median_hu": NUM, "sd_hu": NUM, "roi_voxels": NUM,
+    })),
+    "thresholds_hu": MapOf(NUM), "reference": TEXT, "level_used": TOKEN, "trabecular_hu": NUM,
+    "classification": enum("osteoporosis_likely", "low_bmd_possible", "normal_likely"), "caveat_level": TEXT, "caveat_contrast": TEXT, "aorta_median_hu": NUM,
+})
+
 #: Allowlist of the ``metadata`` returned by each raw model adapter.
 ADAPTER_SCHEMAS: dict[str, Spec] = {
     "totalsegmentator": _TOTALSEG,
     "torchxrayvision": Obj(_XRV),
+    "lung-nodule": Obj({"bundle": TOKEN, "device": TOKEN, "box_mode": TOKEN, "upstream": URL}),
 }
 
 #: Allowlist of the result of each implemented QA module.
@@ -236,6 +296,10 @@ MODULE_SCHEMAS: dict[str, Spec] = {
         "order_compared": BOOL, "issues": ListOf(TEXT),
     }),
     "common_report_qa": Obj({"issues": ListOf(TEXT)}),
+    "tc_lung_nodules": _TC_LUNG_NODULES,
+    "tc_critical": _TC_CRITICAL,
+    "tc_cac": _TC_CAC,
+    "tc_bmd": _TC_BMD,
     "common_prior_comparison": Obj({
         "identity": Obj({"status": enum("verified"), "patient_pseudo_id": PSEUDO,
                          "current_study_pseudo_id": PSEUDO, "prior_study_pseudo_id": PSEUDO}),

@@ -31,6 +31,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .. import contract
 from . import _ct
 
 DEFAULT_MATCH_DISTANCE_MM = 10.0
@@ -258,6 +259,15 @@ def _load_prior(prior: Any) -> dict[str, Any] | None:
     return None
 
 
+def _identity(block: Any) -> dict[str, str] | None:
+    """A complete, pseudonymized identity block, or None (never raises)."""
+    try:
+        ident = contract.extract_identity({"identity": block})
+    except contract.IdentityError:
+        return None
+    return ident if all(ident.values()) else None  # type: ignore[return-value]
+
+
 def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: Any) -> dict[str, Any]:
     """tc_lung_nodules entry point.
 
@@ -285,18 +295,20 @@ def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: An
         result.update(status="not_assessable", reason=str(exc), backend=common["backend"], nodules=[], n_nodules=0)
         return _write(result, output_dir)
     result.update(status="ok", **current, n_nodules=len(current["nodules"]))
-    try:
-        result["identity"] = _ct.extract_identity(opts.get("identity"), "current")
-    except _ct.IdentityError:
-        pass  # never export an invalid/raw identity; the follow-up gate reports why
+    current_identity = _identity(opts.get("identity"))
+    if current_identity is not None:
+        result["identity"] = current_identity  # only a complete, pseudonymized identity is exported
 
     prior = _load_prior(opts.get("prior_nodules"))
     wants_prior = prior is not None or bool(opts.get("prior_path"))
     if wants_prior:
         prior_identity = opts.get("prior_identity") or (prior or {}).get("identity")
         try:
-            result["follow_up_identity"] = _ct.check_identity(opts.get("identity"), prior_identity)
-        except _ct.IdentityError as exc:
+            # Strict common contract: both ids on both sides, same patient, different study, no raw UIDs.
+            result["follow_up_identity"] = contract.check_same_subject(
+                {"identity": opts.get("identity")}, {"identity": prior_identity}
+            )
+        except contract.IdentityError as exc:
             result["follow_up"] = {"status": "rejected", "reason": f"identity check failed: {exc}"}
             return _write(result, output_dir)
     if prior is None and opts.get("prior_path"):
