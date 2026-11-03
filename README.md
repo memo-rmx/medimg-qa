@@ -93,7 +93,9 @@ pip install -e ".[mcp]"
 6. Dentro del kernel, `runner.py` recorre `/kaggle/input/<dataset>` buscando
    archivos `*.nii.gz`/`*.nii` y carpetas DICOM, corre el adaptador del
    modelo sobre cada uno, y escribe las salidas más un `manifest.json` en
-   `/kaggle/working/outputs`.
+   `/kaggle/working/outputs`. Cada caso se identifica con un seudónimo
+   `file-<HMAC>` (también nombre de su carpeta de salida) y los errores se
+   exportan saneados, sin rutas ni traceback (ver `docs/contrato_comun.md`).
 
 ### Modelos sin adaptador real todavía
 
@@ -152,9 +154,10 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
   | `sam_med3d` | tc | TC y RM, segmentación interactiva | Apache-2.0 (LICENSE) |
   | `echoprime` | eco | ECO, modelo fundacional | Académica de Cedars-Sinai, no comercial (LICENSE) |
 - Registro de módulos: `models/modules.yaml` (prioridad P1: TC, RX tórax, QA técnico y de informes; P2: RM, MG y resto de RX; P3: ECO).
-- Implementados: `tc_organ_volumes` (TotalSegmentator + volúmenes), `rx_chest` (TorchXRayVision), `common_technical_qa` (cabeceras DICOM vs orden: modalidad, región, lateralidad, descripción de serie), `common_report_qa` (reglas sobre texto desidentificado en español: lateralidad derecho/izquierdo, hallazgos críticos sin constancia de comunicación, pregunta clínica respondida; gancho LLM desactivado por defecto).
+- Implementados: `tc_organ_volumes` (TotalSegmentator + volúmenes), `rx_chest` (TorchXRayVision), `common_technical_qa` (cabeceras DICOM de **todas** las instancias del estudio vs orden: modalidad, región, lateralidad, descripción de serie por serie; consistencia de StudyInstanceUID/modalidad; `order_compared=false` si no hay orden), `common_prior_comparison` (comparación genérica actual vs previo sobre hallazgos/mediciones estructurados en JSON: nuevo/resuelto/aumentado/disminuido/estable, tiempo de duplicación de volumen; previo vía `<caso>.prior.json`), `common_license_audit` (verificación de licencias de pesos de todo el catálogo: `license_source` con URL, modelos `non_commercial`/`gated` deshabilitados por defecto vía `qa.license_audit.ensure_model_allowed`, salvo `MEDIMG_ALLOW_NON_COMMERCIAL=1` / `MEDIMG_ALLOW_GATED=1`), `common_report_qa` (reglas sobre texto desidentificado en español: lateralidad derecho/izquierdo, hallazgos críticos sin constancia de comunicación, pregunta clínica respondida; gancho LLM desactivado por defecto).
 - TC (`src/medimg_kaggle/qa/tc/`, `pip install -e ".[tc]"`): `tc_lung_nodules` (TotalSegmentator `lung_nodules` o bundle MONAI `lung_nodule_ct_detection`; seguimiento vs. estudio previo con `prior_nodules`/`prior_path`, crecimiento y tiempo de duplicación; solo se calcula si actual y previo traen un bloque `identity` seudonimizado (`patient_pseudo_id`/`study_pseudo_id`, opciones `identity` y `prior_identity`) del mismo paciente y de estudios distintos; si falta un id, los pacientes difieren, es el mismo estudio o un id es un UID DICOM en claro, `follow_up.status` es `rejected`. Los mensajes de error y los `reason` no incluyen rutas ni nombres de archivo), `tc_critical` (hemorragia intraparenquimatosa con `cerebral_bleed`; neumotórax y TEP por heurísticas de UH sobre máscaras TotalSegmentator, **no validadas**), `tc_cac` (Agatston sobre TC sin contraste; región cardíaca aproximada por defecto, `coronary_arteries` con licencia solo bajo petición explícita), `tc_bmd` (UH trabecular de L1, umbrales de Pickhardt 2013). Por defecto solo se usan subtareas Apache-2.0 de TotalSegmentator.
 - Kaggle: `medimg-kaggle generate-job --module rx_chest --dataset usuario/ds --out jobs/x`; el runner enruta por `Modality` DICOM (CT→tc, MR→rm, CR/DX→rx, MG→mg, US→eco) y marca como `skipped` lo que no corresponde.
+- **Contrato común** de todos los módulos (identidad pseudonimizada, pseudonimización antes de exportar, bloqueo real de licencias `non_commercial`/`gated`/`default_enabled: false`): ver [`docs/contrato_comun.md`](docs/contrato_comun.md).
 - CLI: `medimg-kaggle list-modules`. MCP: `list_modules`, `run_qa(module, study, dry_run=True)`.
 
 | Módulo | Modalidad | Prioridad | Estado | Modelos |
@@ -181,7 +184,8 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
 | `rx_leg_length` | rx | P2 | stub | leg_length_rx |
 | `rx_knee_kl` | rx | P2 | stub | knee_kl_rx |
 | `rx_ped_acetabular` | rx | P2 | stub | ped_acetabular_rx |
-| `common_prior_comparison` | common | P2 | stub | — |
+| `common_prior_comparison` | common | P2 | implemented | — |
+| `common_license_audit` | common | P2 | implemented | — |
 | `eco_technical_qa` | eco | P3 | stub | — |
 | `eco_thyroid_tirads` | eco | P3 | stub | thyroid_tirads_model |
 | `eco_echo_ef` | eco | P3 | stub | echonet_dynamic |

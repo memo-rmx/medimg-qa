@@ -23,12 +23,10 @@ models:
     license_weights: >-
       Apache-2.0 ("openly available for any usage") for total, total_mr,
       lung_vessels, lung_nodules, cerebral_bleed, trunk_cavities,
-      vertebrae_body and other listed open subtasks; license-gated (free
-      non-commercial academic license or paid commercial license from the
-      University of Basel) for heartchambers_highres, appendicular_bones,
-      tissue_types, brain_structures, face, coronary_arteries, aortic_sinuses
-      and others; brain_aneurysm is CC BY-NC 4.0. Upstream marks several open
-      subtasks (*) as trained on small datasets / less robust.
+      vertebrae_body and other open subtasks; license-gated (University of
+      Basel academic/commercial license) for heartchambers_highres,
+      appendicular_bones, tissue_types, coronary_arteries and others;
+      brain_aneurysm is CC BY-NC 4.0 (see notes).
     license_source:
       - https://github.com/wasserth/TotalSegmentator/blob/master/README.md#subtasks
       - https://github.com/wasserth/TotalSegmentator/blob/master/LICENSE
@@ -47,6 +45,9 @@ models:
       lung_vessels), tc_cac (total heart/aorta/bones) and tc_bmd (total
       vertebrae). The license-gated coronary_arteries task is only used by
       tc_cac when explicitly requested with a license number.
+      Gated subtasks also include brain_structures, face and aortic_sinuses.
+      Upstream marks several open subtasks (*) as trained on small datasets /
+      less robust.
 
   - id: nnunet
     medmlx_package: nnunet-mlx
