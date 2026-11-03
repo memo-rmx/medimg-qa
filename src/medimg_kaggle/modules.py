@@ -94,6 +94,15 @@ def _run_common_report_qa(study_path: Path, **opts: Any) -> dict[str, Any]:
     )
 
 
+def _run_eco(name: str) -> Callable[..., dict[str, Any]]:
+    def _run(study_path: Path, **opts: Any) -> dict[str, Any]:
+        from .qa import eco
+
+        return getattr(eco, name)(study_path, **opts)
+
+    return _run
+
+
 #: Real implementations, keyed by module id. Every other id is a stub that
 #: raises NotImplementedError with a pointer to candidate models.
 _IMPLEMENTATIONS: dict[str, Callable[..., dict[str, Any]]] = {
@@ -101,6 +110,9 @@ _IMPLEMENTATIONS: dict[str, Callable[..., dict[str, Any]]] = {
     "rx_chest": _run_rx_chest,
     "common_technical_qa": _run_common_technical_qa,
     "common_report_qa": _run_common_report_qa,
+    "eco_technical_qa": _run_eco("run_technical_qa"),
+    "eco_thyroid_tirads": _run_eco("run_thyroid_tirads"),
+    "eco_echo_ef": _run_eco("run_echo_ef"),
 }
 
 

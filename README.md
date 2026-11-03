@@ -168,6 +168,13 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
 | `rx_knee_kl` | rx | P2 | stub | knee_kl_rx |
 | `rx_ped_acetabular` | rx | P2 | stub | ped_acetabular_rx |
 | `common_prior_comparison` | common | P2 | stub | — |
-| `eco_technical_qa` | eco | P3 | stub | — |
-| `eco_thyroid_tirads` | eco | P3 | stub | thyroid_tirads_model |
-| `eco_echo_ef` | eco | P3 | stub | echonet_dynamic |
+| `eco_technical_qa` | eco | P3 | implemented | — |
+| `eco_thyroid_tirads` | eco | P3 | implemented (pesos restringidos, opt-in) | thyroid_tirads_model (TRFE+) |
+| `eco_echo_ef` | eco | P3 | implemented (pesos restringidos, opt-in) | echonet_dynamic |
+
+### ECO (ecografía, P3, baja madurez)
+
+- `eco_technical_qa`: reglas sobre **todas** las imágenes DICOM US del estudio (orden, `BurnedInAnnotation` = posible PHI en píxeles, calibración física, transductor/preset, cine con `FrameTime`, heurísticas de calidad de imagen).
+- `eco_thyroid_tirads`: segmentación del nódulo con TRFE+ (upstream PyTorch) → tamaño y forma *taller-than-wide* + calculadora ACR TI-RADS por reglas (`qa/tirads.py`); compara con el TR informado (`reported_tirads`). Composición, ecogenicidad, márgenes y focos ecogénicos deben aportarse (`tirads_features`); si faltan, el TR es una cota inferior.
+- `eco_echo_ef`: FEVI con EchoNet-Dynamic (`r2plus1d_18`, clips de 32 frames, periodo 2) sobre cine apical 4 cámaras; compara con la FE informada (`reported_ef`, tolerancia 10 puntos).
+- **Los dos modelos están desactivados por defecto**: EchoNet-Dynamic tiene código "all rights reserved" y datos bajo DUA no comercial; los pesos de TRFE+/TN3K no declaran licencia. Para usarlos (solo si tu uso está permitido): `allow_restricted_weights=True` o `MEDIMG_ALLOW_RESTRICTED_WEIGHTS=1`, y rutas locales a los pesos (`MEDIMG_ECHONET_WEIGHTS`; `MEDIMG_TRFE_REPO` + `MEDIMG_TRFE_WEIGHTS`). Nunca se descargan pesos automáticamente.

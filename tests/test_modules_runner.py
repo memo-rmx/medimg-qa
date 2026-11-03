@@ -29,8 +29,10 @@ def test_list_modules_cli(capsys):
 def test_run_qa_dry_run_and_stub(tmp_path):
     plan = run_qa_impl("rx_chest", str(tmp_path / "x.dcm"))
     assert plan["dry_run"] and plan["implemented"]
-    stub = run_qa_impl("eco_echo_ef", "x", dry_run=False)
-    assert "error" in stub
+    stubs = [m["id"] for m in list_modules() if m["status"] == "stub"]
+    if stubs:
+        stub = run_qa_impl(stubs[0], "x", dry_run=False)
+        assert "error" in stub
 
 
 def test_run_qa_report_live(tmp_path):

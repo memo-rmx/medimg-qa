@@ -32,6 +32,12 @@ PIP_REQUIREMENTS = {
     "tc_organ_volumes": ["TotalSegmentator"],
     "rx_chest": ["torchxrayvision"],
     "common_technical_qa": ["pydicom"],
+    # ECO: torch/torchvision come preinstalled on Kaggle GPU images. The two
+    # learned models need MEDIMG_ALLOW_RESTRICTED_WEIGHTS=1 plus local weights
+    # (MEDIMG_ECHONET_WEIGHTS; MEDIMG_TRFE_REPO + MEDIMG_TRFE_WEIGHTS).
+    "eco_technical_qa": ["pydicom"],
+    "eco_thyroid_tirads": ["pydicom"],
+    "eco_echo_ef": ["pydicom"],
 }
 
 KAGGLE_INPUT_ROOT = Path("/kaggle/input")

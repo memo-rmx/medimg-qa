@@ -11,32 +11,44 @@ models:
     medmlx_package: null
     name: "EchoNet-Dynamic (left ventricular ejection fraction from echo video)"
     modality: ECO (apical-4-chamber transthoracic echocardiogram video)
-    task: regression + segmentation (left ventricular ejection fraction, EDV/ESV tracing)
+    task: regression (LVEF % from 32-frame clips, r2plus1d_18); upstream also ships a DeepLabV3 LV segmentation model (not used here)
     upstream_repo: https://github.com/echonet/dynamic
-    weights_source: "pretrained weights distributed by the Stanford EchoNet team alongside the repo/paper, gated behind a research data-use agreement for the associated EchoNet-Dynamic video dataset"
-    license_code: unknown (check repository LICENSE file)
-    license_weights: "research-use license tied to the EchoNet-Dynamic dataset's data-use agreement - verify current terms before any commercial or clinical use"
+    weights_source: "https://github.com/douyang/EchoNetDynamic/releases/download/v1.0.0/r2plus1d_18_32_2_pretrained.pt (URL taken from upstream scripts/InitializationNotebook.ipynb; never downloaded by this repo or its tests - pass a local path via weights=/MEDIMG_ECHONET_WEIGHTS)"
+    license_code: "proprietary, all rights reserved: 'Redistribution and use of the Code with or without modification is not permitted without explicit written permission by the authors' (https://github.com/echonet/dynamic/blob/master/LICENSE.txt, checked 2026-11-03)"
+    license_weights: "no explicit license for the released checkpoint (none in the release or README); the training videos are shared under a non-commercial data use agreement (https://github.com/echonet/dynamic/blob/master/README.md, https://echonet.github.io/dynamic/). Treat as restricted / research-only and obtain written permission from the authors before any use beyond that."
     license_flags: [custom, non_commercial]
+    license_source: https://github.com/echonet/dynamic/blob/master/LICENSE.txt
+    default_enabled: false
     approx_vram_gb: unknown
-    pip_install: "git clone https://github.com/echonet/dynamic.git  # PyTorch"
+    pip_install: "pip install torch torchvision  # the adapter re-implements upstream inference (torchvision r2plus1d_18 + fc->1); upstream package itself: git clone https://github.com/echonet/dynamic.git"
     notes: >
-      Well-known academic benchmark model; candidate for the eco_echo_ef QA
-      module, marked low maturity (ECO is priority P3 for this skeleton and
-      has not been integrated/validated here).
+      Backs eco_echo_ef (src/medimg_kaggle/adapters/echonet_dynamic.py).
+      Disabled by default: requires allow_restricted_weights=True or
+      MEDIMG_ALLOW_RESTRICTED_WEIGHTS=1 plus a local checkpoint. Inference
+      mirrors echonet.utils.video (112x112, per-channel mean/std, 32 frames,
+      period 2, EF averaged over all clips). Tests use a mocked model and a
+      synthetic cine only. Low maturity (P3), not validated here.
 
   - id: thyroid_tirads_model
     medmlx_package: null
-    name: "Thyroid nodule TI-RADS scoring from ultrasound"
-    modality: ECO (thyroid ultrasound, B-mode)
-    task: classification/scoring (ACR TI-RADS-like nodule risk category)
-    upstream_repo: unknown
-    weights_source: unknown
-    license_code: unknown
-    license_weights: unknown
+    name: "TRFE+ thyroid nodule segmentation (TN3K) + rule-based ACR TI-RADS calculator"
+    modality: ECO (thyroid ultrasound, B-mode still image)
+    task: segmentation (thyroid nodule mask, TRFE+); TI-RADS points from the ACR 2017 lexicon (only size and taller-than-wide shape are derived from the mask; other features must be supplied)
+    upstream_repo: https://github.com/haifangong/TRFE-Net-for-thyroid-nodule-segmentation
+    weights_source: "trained TRFE+ checkpoints distributed with the TN3K dataset via Baidu Pan (https://pan.baidu.com/s/1byqO5sBlt6OQdOxC4-SYng, code trfe) / Google Drive (https://drive.google.com/file/d/1reHyY5eTZ5uePXMVMzFOq5j3eFOSp50F/view), per upstream README; never downloaded by this repo or its tests - pass weights=/MEDIMG_TRFE_WEIGHTS and an upstream clone via repo_dir=/MEDIMG_TRFE_REPO"
+    license_code: "MIT (https://github.com/haifangong/TRFE-Net-for-thyroid-nodule-segmentation/blob/main/LICENSE, checked 2026-11-03)"
+    license_weights: "unknown - no license stated for the checkpoints or the TN3K dataset in the upstream README; the MIT license covers the code only. Treat as restricted until the authors confirm terms."
     license_flags: [custom]
+    license_source: https://github.com/haifangong/TRFE-Net-for-thyroid-nodule-segmentation/blob/main/README.md
+    default_enabled: false
     approx_vram_gb: unknown
-    pip_install: unknown
+    pip_install: "pip install torch torchvision && git clone https://github.com/haifangong/TRFE-Net-for-thyroid-nodule-segmentation.git  # model.trfeplus.TRFEPLUS is imported from the clone"
     notes: >
-      No vetted open candidate identified with enough confidence to name
-      here; several published research pipelines exist but none selected.
-      Candidate for the eco_thyroid_tirads QA module.
+      Backs eco_thyroid_tirads (src/medimg_kaggle/adapters/thyroid_trfe.py,
+      src/medimg_kaggle/qa/tirads.py). Disabled by default: requires
+      allow_restricted_weights=True or MEDIMG_ALLOW_RESTRICTED_WEIGHTS=1.
+      Inference mirrors upstream eval.py (224x224, ImageNet normalization,
+      sigmoid > 0.5). The model does not predict composition, echogenicity,
+      margin or echogenic foci; without them the TI-RADS level is a lower
+      bound. Tests use a mocked model and synthetic images only. Low
+      maturity (P3), not validated here.

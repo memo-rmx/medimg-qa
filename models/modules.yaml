@@ -182,20 +182,20 @@ modules:
   - id: eco_technical_qa
     modality: eco
     priority: P3
-    status: stub
+    status: implemented
     models: []
-    description: Ultrasound technical QA (probe/preset, labeled laterality/site, image quality flags). Low maturity.
+    description: Ultrasound technical QA over all study DICOMs (order match, burned-in PHI flag, calibration, transducer/preset, cine timing, image-quality heuristics). Low maturity.
 
   - id: eco_thyroid_tirads
     modality: eco
     priority: P3
-    status: stub
+    status: implemented
     models: [thyroid_tirads_model]
-    description: Thyroid nodule TI-RADS-like scoring from ultrasound. Low maturity.
+    description: Thyroid nodule segmentation (TRFE+) -> size/taller-than-wide + rule-based ACR TI-RADS calculator, compared to the reported TR. Restricted weights (opt-in). Low maturity.
 
   - id: eco_echo_ef
     modality: eco
     priority: P3
-    status: stub
+    status: implemented
     models: [echonet_dynamic]
-    description: Left ventricular ejection fraction estimation from echocardiogram video (EchoNet-Dynamic). Low maturity.
+    description: LVEF estimation from apical-4-chamber echo cine (EchoNet-Dynamic r2plus1d_18), compared to the reported EF. Restricted weights (opt-in). Low maturity.
