@@ -14,6 +14,13 @@ lexicon features, to the rule-based ACR TI-RADS calculator
 NOT predicted by the model: when not supplied, the TI-RADS level is a lower
 bound (``complete=False``).
 
+Inputs are validated before inference: a DICOM input must be a single
+study (one StudyInstanceUID) and a US thyroid acquisition (BodyPartExamined
+or descriptions); header-less ``.npy``/``.avi`` inputs require the caller to
+assert ``acquisition="thyroid"``. Weights are loaded with
+``torch.load(weights_only=True)``. If the source declares
+``BurnedInAnnotation=YES`` the case is flagged and the mask is not exported.
+
 LICENSE: code is MIT, but the trained checkpoints (and the TN3K dataset)
 are distributed via Baidu Pan / Google Drive without an explicit license,
 so the adapter refuses to run without explicit opt-in and never downloads
@@ -28,7 +35,15 @@ from pathlib import Path
 from typing import Any
 
 from .base import Adapter, RunResult
-from .eco_common import load_frames, require_restricted_opt_in, resize_bilinear, resolve_opt
+from .eco_common import (
+    check_acquisition,
+    load_frames,
+    pixel_export_allowed,
+    require_restricted_opt_in,
+    resize_bilinear,
+    resolve_opt,
+    safe_torch_load,
+)
 
 UPSTREAM = "https://github.com/haifangong/TRFE-Net-for-thyroid-nodule-segmentation"
 LICENSE_NOTE = "code MIT; trained checkpoints/TN3K data shared via Baidu Pan/Google Drive with no explicit license"
@@ -114,8 +129,6 @@ def mask_features(mask: Any, gray: Any, spacing_mm: tuple[float, float] | None) 
 
 def load_trfeplus(repo_dir: Path, weights_path: Path, device: str = "cpu") -> Any:
     """Import ``model.trfeplus.TRFEPLUS`` from a local upstream clone and load weights."""
-    import torch
-
     repo_dir = Path(repo_dir)
     if not (repo_dir / "model" / "trfeplus.py").exists():
         raise RuntimeError(f"{repo_dir} is not a clone of {UPSTREAM} (model/trfeplus.py missing)")
@@ -124,7 +137,9 @@ def load_trfeplus(repo_dir: Path, weights_path: Path, device: str = "cpu") -> An
     from model.trfeplus import TRFEPLUS  # type: ignore[import-not-found]
 
     net = TRFEPLUS(in_ch=3, out_ch=1)
-    state = torch.load(str(weights_path), map_location=device)
+    state = safe_torch_load(weights_path, device)
+    if isinstance(state, dict) and "state_dict" in state:
+        state = state["state_dict"]
     state = {k.removeprefix("module."): v for k, v in state.items()}
     net.load_state_dict(state)
     net.to(device)
@@ -163,8 +178,9 @@ class ThyroidTrfeAdapter(Adapter):
         except ImportError as exc:  # pragma: no cover - exercised via mocks in tests
             raise RuntimeError("torch is not installed: `pip install torch torchvision`.") from exc
 
+        enforce, acq_flags = check_acquisition(input_path, "thyroid", opts)
         device = opts.get("device") or ("cuda" if torch.cuda.is_available() else "cpu")
-        frames, info = load_frames(input_path)
+        frames, info = load_frames(input_path, acquisition=enforce)
         frame_idx = int(opts.get("frame_index", 0))
         rgb = frames[frame_idx]
         h, w = rgb.shape[:2]
@@ -183,7 +199,7 @@ class ThyroidTrfeAdapter(Adapter):
         gray = rgb.mean(axis=-1)
         feats = mask_features(mask, gray, tuple(spacing) if spacing else None)
 
-        flags: list[str] = []
+        flags: list[str] = list(acq_flags)
         lexicon = dict(opts.get("features") or {})
         if not feats["nodule_found"]:
             flags.append("no nodule segmented: check image/view")
@@ -199,13 +215,21 @@ class ThyroidTrfeAdapter(Adapter):
                 flags.append(f"TI-RADS is a lower bound; not assessed: {', '.join(score['not_assessed'])}")
 
         output_dir.mkdir(parents=True, exist_ok=True)
-        mask_path = output_dir / "nodule_mask.npy"
-        np.save(mask_path, mask.astype(np.uint8))
+        export_ok = pixel_export_allowed(info)
+        mask_path = None
+        if export_ok and opts.get("save_mask", True):
+            mask_path = output_dir / "nodule_mask.npy"
+            np.save(mask_path, mask.astype(np.uint8))
+        elif not export_ok:
+            flags.append("BurnedInAnnotation=YES: possible PHI in pixels; mask/pixel export blocked")
         result = {
             "nodule": feats,
             "tirads": score,
             "flags": flags,
-            "mask_path": str(mask_path),
+            "mask_path": str(mask_path) if mask_path else None,
+            "source_file": info.get("source"),
+            "phi_risk": not export_ok,
+            "pixel_export_blocked": not export_ok,
             "frame_index": frame_idx,
             "weights": str(weights) if weights else "injected-model",
             "upstream": UPSTREAM,

@@ -4,7 +4,12 @@ Rule-based, no learned model. For every readable DICOM in the study it checks:
 
 - Modality is US and, if an order is given, body part / laterality / series
   keywords match (reusing ``common_technical_qa``'s comparison).
-- Burned-in annotation flag (US images often carry PHI burned into pixels).
+- Burned-in annotation flag (US images often carry PHI burned into pixels):
+  ``BurnedInAnnotation=YES`` marks the case (``phi_risk``) and sets
+  ``pixel_export_blocked`` so no pixel-derived output should leave the site.
+- The folder is a single study (one StudyInstanceUID) and, with
+  ``order["acquisition"]`` (``thyroid`` | ``a4c``), that some image matches
+  the expected acquisition.
 - Physical calibration (SequenceOfUltrasoundRegions or PixelSpacing), which
   any distance/size measurement depends on.
 - Transducer and preset/protocol information (``order["preset_keywords"]``).
@@ -81,7 +86,7 @@ def image_quality_flags(pixels: Any, bits_stored: int | None = None) -> tuple[di
 def _check_file(path: Path, order: dict[str, Any]) -> dict[str, Any]:
     import pydicom
 
-    from ..adapters.eco_common import dicom_pixel_spacing_mm
+    from ..adapters.eco_common import acquisition_problems, dicom_pixel_spacing_mm
     from . import technical_qa
 
     ds = pydicom.dcmread(str(path))
@@ -96,7 +101,7 @@ def _check_file(path: Path, order: dict[str, Any]) -> dict[str, Any]:
 
     burned = str(getattr(ds, "BurnedInAnnotation", "") or "").upper()
     if burned == "YES":
-        issues.append("BurnedInAnnotation=YES: pixels may contain PHI; verify pixel de-identification")
+        issues.append("BurnedInAnnotation=YES: pixels may contain PHI; pixel export blocked")
     elif not burned:
         notes.append("BurnedInAnnotation not set: verify pixel-level de-identification manually")
 
@@ -131,8 +136,14 @@ def _check_file(path: Path, order: dict[str, Any]) -> dict[str, Any]:
     else:
         notes.append("no PixelData: image-quality flags skipped")
 
+    acquisition = order.get("acquisition")
+    acq_problems = acquisition_problems(ds, acquisition) if acquisition else []
+
     return {
         "file": str(path),
+        "study_instance_uid": str(getattr(ds, "StudyInstanceUID", "") or "") or None,
+        "burned_in_annotation": burned or None,
+        "acquisition_problems": acq_problems,
         "modality": modality,
         "body_part_examined": header["body_part_examined"],
         "laterality": header["laterality"],
@@ -152,8 +163,8 @@ def run(study_path: Path | str, order: dict[str, Any] | None = None, max_files: 
     """Check every readable DICOM in an ultrasound study.
 
     ``order`` (optional) may contain ``modality``, ``body_part``,
-    ``laterality``, ``series_keywords``, ``preset_keywords`` and
-    ``require_cine`` (bool). Returns per-file results and a flat ``issues``
+    ``laterality``, ``series_keywords``, ``preset_keywords``,
+    ``require_cine`` (bool) and ``acquisition`` (``thyroid`` | ``a4c``). Returns per-file results and a flat ``issues``
     list prefixed with the file name.
     """
     try:
@@ -172,12 +183,23 @@ def run(study_path: Path | str, order: dict[str, Any] | None = None, max_files: 
         require_cine = any(r["is_cardiac"] for r in per_file)
     if require_cine and not any(r["number_of_frames"] > 1 for r in per_file):
         issues.append("study requires a cine loop (echocardiography) but only single frames were found")
-    lateralities = {r["laterality"].upper()[:1] for r in per_file if r["laterality"]}
+    studies = {r["study_instance_uid"] for r in per_file if r["study_instance_uid"]}
+    if len(studies) > 1:
+        issues.append(f"folder mixes {len(studies)} studies (StudyInstanceUID): one study per case expected")
+    acquisition = order.get("acquisition")
+    if acquisition and all(r["acquisition_problems"] for r in per_file):
+        issues.append(f"no image matches the expected {acquisition} acquisition: "
+                      + "; ".join(per_file[0]["acquisition_problems"]))
+    phi_risk = any(r["burned_in_annotation"] == "YES" for r in per_file)
+    lateralities = {r["laterality"].upper()[:1] for r in per_file if r["laterality"] and r["laterality"].upper()[:1] != "B"}
     if len(lateralities) > 1:
         issues.append(f"inconsistent laterality across images: {sorted(lateralities)}")
 
     return {
         "n_files": len(per_file),
+        "n_studies": len(studies),
+        "phi_risk": phi_risk,
+        "pixel_export_blocked": phi_risk,
         "files": per_file,
         "issues": issues,
         "order_provided": bool(order),

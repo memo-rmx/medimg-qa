@@ -122,6 +122,8 @@ def main() -> int:
                 order = json.loads(sidecar.read_text()) if sidecar.exists() else None
                 entry["order_provided"] = order is not None
                 entry["metadata"] = run_module(MODULE_ID, input_path, output_dir=case_output_dir, order=order)
+                if isinstance(entry["metadata"], dict) and entry["metadata"].get("pixel_export_blocked"):
+                    entry["pixel_export_blocked"] = True  # burned-in PHI: do not publish pixel outputs
                 entry["status"] = "ok"
             else:
                 result = adapter.run(input_path, case_output_dir)

@@ -25,8 +25,12 @@ models:
       Backs eco_echo_ef (src/medimg_kaggle/adapters/echonet_dynamic.py).
       Disabled by default: requires allow_restricted_weights=True or
       MEDIMG_ALLOW_RESTRICTED_WEIGHTS=1 plus a local checkpoint. Inference
-      mirrors echonet.utils.video (112x112, per-channel mean/std, 32 frames,
-      period 2, EF averaged over all clips). Tests use a mocked model and a
+      mirrors echonet.utils.video (112x112, 32 frames, period 2, EF averaged
+      over all clips, streamed in batches). Normalization needs the
+      TRAINING-split per-channel mean/std (upstream computes them with
+      get_mean_and_std(split="train") and does not store or publish them):
+      supply them via mean=/std=, MEDIMG_ECHONET_MEAN/STD or
+      <weights>.norm.json. Checkpoint loaded with torch.load(weights_only=True). Tests use a mocked model and a
       synthetic cine only. Low maturity (P3), not validated here.
 
   - id: thyroid_tirads_model
@@ -48,7 +52,7 @@ models:
       src/medimg_kaggle/qa/tirads.py). Disabled by default: requires
       allow_restricted_weights=True or MEDIMG_ALLOW_RESTRICTED_WEIGHTS=1.
       Inference mirrors upstream eval.py (224x224, ImageNet normalization,
-      sigmoid > 0.5). The model does not predict composition, echogenicity,
+      sigmoid > 0.5); weights loaded with torch.load(weights_only=True). The model does not predict composition, echogenicity,
       margin or echogenic foci; without them the TI-RADS level is a lower
       bound. Tests use a mocked model and synthetic images only. Low
       maturity (P3), not validated here.

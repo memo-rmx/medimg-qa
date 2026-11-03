@@ -14,8 +14,19 @@ import pytest
 np = pytest.importorskip("numpy")
 
 from medimg_kaggle.adapters import EchoNetDynamicAdapter, ThyroidTrfeAdapter, get_adapter  # noqa: E402
-from medimg_kaggle.adapters.eco_common import RestrictedWeightsError, resize_bilinear  # noqa: E402
-from medimg_kaggle.adapters.echonet_dynamic import ef_category, make_clips, preprocess_video  # noqa: E402
+from medimg_kaggle.adapters.eco_common import (  # noqa: E402
+    AcquisitionError,
+    RestrictedWeightsError,
+    resize_bilinear,
+    safe_torch_load,
+)
+from medimg_kaggle.adapters.echonet_dynamic import (  # noqa: E402
+    NormalizationError,
+    ef_category,
+    iter_clip_batches,
+    preprocess_video,
+    resolve_normalization,
+)
 from medimg_kaggle.modules import get_module, registered_implementations, run_module  # noqa: E402
 from medimg_kaggle.qa import tirads  # noqa: E402
 
@@ -61,6 +72,13 @@ def fake_torch(monkeypatch):
     mod.no_grad = lambda: _NoGrad()
     mod.from_numpy = _T
     mod.cuda = types.SimpleNamespace(is_available=lambda: False)
+    mod.load_calls = []
+
+    def _load(path, **kwargs):
+        mod.load_calls.append(kwargs)
+        return {"state_dict": {}}
+
+    mod.load = _load
     monkeypatch.setitem(sys.modules, "torch", mod)
     return mod
 
@@ -237,21 +255,135 @@ def test_eco_technical_qa_cine_without_frame_time(tmp_path):
     assert r["files"][0]["number_of_frames"] == 4
 
 
+def test_eco_technical_qa_burned_in_marks_case_and_blocks_export(tmp_path):
+    study = tmp_path / "s"
+    study.mkdir()
+    _us_dicom(study / "a.dcm", _speckle((64, 64)), BurnedInAnnotation="YES", PixelSpacing=[0.1, 0.1])
+    _us_dicom(study / "b.dcm", _speckle((64, 64), seed=2), BurnedInAnnotation="NO", PixelSpacing=[0.1, 0.1])
+    r = run_module("eco_technical_qa", study)
+    assert r["phi_risk"] is True and r["pixel_export_blocked"] is True
+    assert any("a.dcm: BurnedInAnnotation=YES" in i and "export blocked" in i for i in r["issues"])
+
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    _us_dicom(clean / "b.dcm", _speckle((64, 64)), BurnedInAnnotation="NO", PixelSpacing=[0.1, 0.1])
+    assert run_module("eco_technical_qa", clean)["pixel_export_blocked"] is False
+
+
+def test_eco_technical_qa_single_study_and_acquisition(tmp_path):
+    study = tmp_path / "s"
+    study.mkdir()
+    _us_dicom(study / "a.dcm", _speckle((64, 64)), StudyInstanceUID="1.1", BodyPartExamined="HEART",
+              PixelSpacing=[0.1, 0.1])
+    _us_dicom(study / "b.dcm", _speckle((64, 64)), StudyInstanceUID="2.2", BodyPartExamined="HEART",
+              PixelSpacing=[0.1, 0.1])
+    r = run_module("eco_technical_qa", study, order={"acquisition": "thyroid", "require_cine": False})
+    assert r["n_studies"] == 2
+    assert any("mixes 2 studies" in i for i in r["issues"])
+    assert any("expected thyroid acquisition" in i for i in r["issues"])
+
+    ok = tmp_path / "ok"
+    ok.mkdir()
+    _us_dicom(ok / "a.dcm", _speckle((64, 64)), StudyInstanceUID="1.1", BodyPartExamined="THYROID",
+              PixelSpacing=[0.1, 0.1], BurnedInAnnotation="NO")
+    r = run_module("eco_technical_qa", ok, order={"acquisition": "thyroid"})
+    assert r["issues"] == [] and r["n_studies"] == 1
+
+
+def test_runner_marks_pixel_export_blocked(tmp_path, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    case = tmp_path / "input" / "ds" / "case1"
+    case.mkdir(parents=True)
+    _us_dicom(case / "a.dcm", _speckle((64, 64)), BurnedInAnnotation="YES", PixelSpacing=[0.1, 0.1])
+    monkeypatch.setenv("MEDIMG_MODULE_ID", "eco_technical_qa")
+    monkeypatch.setenv("MEDIMG_DATASET", "ds")
+    monkeypatch.setenv("MEDIMG_SKIP_PIP", "1")
+    spec = importlib.util.spec_from_file_location("runner_eco", root / "kaggle" / "runner_template.py")
+    r = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(r)
+    r.KAGGLE_INPUT_ROOT = tmp_path / "input"
+    r.KAGGLE_OUTPUT_ROOT = tmp_path / "out"
+    assert r.main() == 0
+    run = json.loads((tmp_path / "out" / "manifest.json").read_text())["runs"][0]
+    assert run["status"] == "ok" and run["pixel_export_blocked"] is True
+
+
 # --------------------------------------------------------------------------- EF
 
+#: Synthetic stand-ins for the training-set statistics (NOT EchoNet's real values).
+TRAIN_MEAN = [30.0, 31.0, 32.0]
+TRAIN_STD = [45.0, 46.0, 47.0]
+A4C_TAGS = dict(BodyPartExamined="HEART", SeriesDescription="TTE A4C", FrameTime=33.3, BurnedInAnnotation="NO")
 
-def test_echo_preprocess_and_clips():
+
+def test_preprocess_uses_given_training_stats_not_video_stats():
     frames = _speckle((10, 40, 50, 3)).astype(np.float32)
-    video = preprocess_video(frames)
+    video = preprocess_video(frames, TRAIN_MEAN, TRAIN_STD)
     assert video.shape == (3, 10, 112, 112)
-    assert abs(float(video.mean())) < 1e-3
-    clips, starts = make_clips(video, frames=4, period=2, clip_stride=1)
-    assert clips.shape == (len(starts), 3, 4, 112, 112) and list(starts) == [0, 1, 2, 3]
+    resized = resize_bilinear(frames[0], 112, 112)
+    for c in range(3):
+        expected = (resized[..., c] - TRAIN_MEAN[c]) / TRAIN_STD[c]
+        assert np.allclose(video[c, 0], expected, atol=1e-4)
+    # Using training stats, the evaluated cine is NOT re-centred on itself.
+    assert abs(float(video.mean())) > 0.5
+    with pytest.raises(NormalizationError):
+        preprocess_video(frames, None, None)
+
+
+def test_resolve_normalization_sources(tmp_path, monkeypatch):
+    monkeypatch.delenv("MEDIMG_ECHONET_MEAN", raising=False)
+    monkeypatch.delenv("MEDIMG_ECHONET_STD", raising=False)
+    with pytest.raises(NormalizationError, match="TRAINING-set"):
+        resolve_normalization({}, None, {"state_dict": {}})
+    assert resolve_normalization({"mean": 30, "std": 40})[2] == "options"
+    weights = tmp_path / "ef.pt"
+    (tmp_path / "ef.pt.norm.json").write_text(json.dumps({"mean": TRAIN_MEAN, "std": TRAIN_STD}))
+    mean, std, src = resolve_normalization({}, str(weights))
+    assert mean == TRAIN_MEAN and std == TRAIN_STD and src.endswith(".norm.json")
+    assert resolve_normalization({}, None, {"mean": np.array(TRAIN_MEAN), "std": np.array(TRAIN_STD)})[2] == "checkpoint"
+    monkeypatch.setenv("MEDIMG_ECHONET_MEAN", "30,31,32")
+    monkeypatch.setenv("MEDIMG_ECHONET_STD", "45;46;47")
+    assert resolve_normalization({}, str(weights)) == (TRAIN_MEAN, TRAIN_STD, "env")
+    with pytest.raises(NormalizationError):
+        resolve_normalization({"mean": [1, 2], "std": [1, 1, 1]})
+    with pytest.raises(NormalizationError):
+        resolve_normalization({"mean": 1, "std": 0})
+
+
+def test_iter_clip_batches_is_lazy_and_bounded():
+    video = preprocess_video(_speckle((10, 40, 50, 3)), TRAIN_MEAN, TRAIN_STD)
+    gen = iter_clip_batches(video, frames=4, period=2, clip_stride=1, batch_size=3)
+    assert isinstance(gen, types.GeneratorType)
+    batches = list(gen)
+    assert [b[1].shape[0] for b in batches] == [3, 1]
+    assert all(b[1].shape[1:] == (3, 4, 112, 112) for b in batches)
+    assert [int(s) for b in batches for s in b[0]] == [0, 1, 2, 3]
     # 10 < 32*2 -> zero padded to 64 frames, like upstream: starts = arange(64 - 31*2)
-    short, s = make_clips(video, frames=32, period=2)
-    assert short.shape[0] == 2 and list(s) == [0, 1]
-    assert np.all(short[:, :, -1] == 0)
+    short = list(iter_clip_batches(video, frames=32, period=2, batch_size=16))
+    assert len(short) == 1 and list(short[0][0]) == [0, 1]
+    assert np.all(short[0][1][:, :, -1] == 0)
+    capped = list(iter_clip_batches(video, frames=2, period=1, max_clips=3, batch_size=2))
+    assert sum(len(b[0]) for b in capped) == 3
     assert ef_category(35).startswith("reduced") and ef_category(45).startswith("mildly")
+
+
+def test_safe_torch_load_uses_weights_only(tmp_path, fake_torch):
+    safe_torch_load(tmp_path / "w.pt", "cpu")
+    assert fake_torch.load_calls == [{"map_location": "cpu", "weights_only": True}]
+
+
+def test_echonet_checkpoint_loaded_with_weights_only(tmp_path, fake_torch, monkeypatch):
+    from medimg_kaggle.adapters import echonet_dynamic as mod
+
+    monkeypatch.setattr(mod, "build_model", lambda state, device: FakeEFModel(50.0))
+    f = _us_dicom(tmp_path / "a4c.dcm", _speckle((12, 48, 48)), **A4C_TAGS)
+    out = EchoNetDynamicAdapter().run(f, tmp_path / "out", weights=str(tmp_path / "w.pt"),
+                                      allow_restricted_weights=True, mean=TRAIN_MEAN, std=TRAIN_STD, frames=4)
+    assert fake_torch.load_calls and all(c["weights_only"] is True for c in fake_torch.load_calls)
+    assert out.metadata["ef_percent"] == pytest.approx(50.0)
 
 
 def test_echo_ef_requires_opt_in_and_weights(tmp_path, monkeypatch):
@@ -265,38 +397,106 @@ def test_echo_ef_requires_opt_in_and_weights(tmp_path, monkeypatch):
         EchoNetDynamicAdapter().run(f, tmp_path / "out", allow_restricted_weights=True)
 
 
+def test_echo_ef_refuses_without_training_stats(tmp_path, fake_torch, monkeypatch):
+    monkeypatch.delenv("MEDIMG_ECHONET_MEAN", raising=False)
+    monkeypatch.delenv("MEDIMG_ECHONET_STD", raising=False)
+    f = _us_dicom(tmp_path / "a4c.dcm", _speckle((12, 48, 48)), **A4C_TAGS)
+    with pytest.raises(NormalizationError):
+        EchoNetDynamicAdapter().run(f, tmp_path / "out", model=FakeEFModel())
+
+
 def test_echo_ef_module_with_mocked_model(tmp_path, fake_torch):
-    f = _us_dicom(tmp_path / "a4c.dcm", _speckle((12, 48, 48)), FrameTime=33.3, BodyPartExamined="HEART")
+    f = _us_dicom(tmp_path / "a4c.dcm", _speckle((12, 48, 48)), **A4C_TAGS)
     model = FakeEFModel(ef=35.0)
     out = run_module("eco_echo_ef", f, output_dir=tmp_path / "out", model=model, frames=4, period=2,
-                     batch_size=3, order={"reported_ef": 60})
+                     batch_size=3, mean=TRAIN_MEAN, std=TRAIN_STD, order={"reported_ef": 60})
     assert out["ef_percent"] == pytest.approx(35.0)
     assert out["ef_category"].startswith("reduced")
     assert out["n_clips"] == 12 - 3 * 2
+    assert max(s[0] for s in model.shapes) <= 3  # never more than one batch in memory
     assert all(s[1:] == (3, 4, 112, 112) for s in model.shapes)
+    assert out["normalization"] == {"mean": TRAIN_MEAN, "std": TRAIN_STD, "source": "options"}
     assert out["frame_time_ms"] == pytest.approx(33.3)
+    assert out["pixel_export_blocked"] is False
     assert any("EF discrepancy" in i for i in out["issues"])
     assert any("category differs" in i for i in out["issues"])
     saved = json.loads((tmp_path / "out" / "ef.json").read_text())
     assert saved["ef_percent"] == pytest.approx(35.0)
 
     agree = run_module("eco_echo_ef", f, output_dir=tmp_path / "out2", model=FakeEFModel(58.0), frames=4,
-                       reported_ef=60)
+                       mean=TRAIN_MEAN, std=TRAIN_STD, reported_ef=60)
     assert agree["issues"] == []
 
 
-def test_echo_ef_single_frame_rejected(tmp_path, fake_torch):
-    f = _us_dicom(tmp_path / "still.dcm", _speckle((32, 32)))
-    with pytest.raises(ValueError, match="cine"):
-        EchoNetDynamicAdapter().run(f, tmp_path / "out", model=FakeEFModel())
+def test_echo_ef_rejects_wrong_acquisition(tmp_path, fake_torch):
+    kw = dict(model=FakeEFModel(), mean=TRAIN_MEAN, std=TRAIN_STD, frames=4)
+    still = _us_dicom(tmp_path / "still.dcm", _speckle((32, 32)), BodyPartExamined="HEART", SeriesDescription="A4C")
+    with pytest.raises(AcquisitionError, match="cine"):
+        EchoNetDynamicAdapter().run(still, tmp_path / "o1", **kw)
+    thyroid_cine = _us_dicom(tmp_path / "thy.dcm", _speckle((8, 32, 32)), BodyPartExamined="THYROID")
+    with pytest.raises(AcquisitionError, match="apical 4-chamber"):
+        EchoNetDynamicAdapter().run(thyroid_cine, tmp_path / "o2", **kw)
+    plax = _us_dicom(tmp_path / "plax.dcm", _speckle((8, 32, 32)), BodyPartExamined="HEART", SeriesDescription="PLAX")
+    with pytest.raises(AcquisitionError, match="apical 4-chamber"):
+        EchoNetDynamicAdapter().run(plax, tmp_path / "o3", **kw)
+    # Explicit override runs but is recorded in the output.
+    out = EchoNetDynamicAdapter().run(plax, tmp_path / "o4", skip_acquisition_check=True, **kw)
+    assert any("SKIPPED" in f for f in out.metadata["flags"])
+
+
+def test_echo_ef_view_from_view_code_sequence(tmp_path, fake_torch):
+    from pydicom.dataset import Dataset
+
+    view = Dataset()
+    view.CodeMeaning = "Apical four chamber"
+    f = _us_dicom(tmp_path / "a4c.dcm", _speckle((8, 32, 32)), BodyPartExamined="HEART", ViewCodeSequence=[view])
+    out = EchoNetDynamicAdapter().run(f, tmp_path / "o", model=FakeEFModel(), mean=TRAIN_MEAN, std=TRAIN_STD, frames=4)
+    assert out.metadata["source_file"].endswith("a4c.dcm")
+
+
+def test_echo_ef_npy_requires_asserted_acquisition(tmp_path, fake_torch):
+    f = tmp_path / "cine.npy"
+    np.save(f, _speckle((8, 32, 32)))
+    kw = dict(model=FakeEFModel(), mean=TRAIN_MEAN, std=TRAIN_STD, frames=4)
+    with pytest.raises(AcquisitionError, match="no DICOM headers"):
+        EchoNetDynamicAdapter().run(f, tmp_path / "o1", **kw)
+    out = EchoNetDynamicAdapter().run(f, tmp_path / "o2", acquisition="a4c", **kw)
+    assert any("asserted by caller" in x for x in out.metadata["flags"])
+
+
+def test_echo_ef_folder_must_be_single_study_and_picks_matching_file(tmp_path, fake_torch):
+    kw = dict(model=FakeEFModel(), mean=TRAIN_MEAN, std=TRAIN_STD, frames=4)
+    study = tmp_path / "study"
+    study.mkdir()
+    _us_dicom(study / "1_plax.dcm", _speckle((8, 32, 32)), StudyInstanceUID="1.2.3", BodyPartExamined="HEART",
+              SeriesDescription="PLAX")
+    _us_dicom(study / "2_a4c.dcm", _speckle((8, 32, 32)), StudyInstanceUID="1.2.3", **A4C_TAGS)
+    out = EchoNetDynamicAdapter().run(study, tmp_path / "o1", **kw)
+    assert out.metadata["source_file"].endswith("2_a4c.dcm")
+
+    _us_dicom(study / "3_other.dcm", _speckle((8, 32, 32)), StudyInstanceUID="9.9.9", **A4C_TAGS)
+    with pytest.raises(AcquisitionError, match="mixes 2 studies"):
+        EchoNetDynamicAdapter().run(study, tmp_path / "o2", **kw)
+
+
+def test_echo_ef_burned_in_marks_case(tmp_path, fake_torch):
+    tags = {**A4C_TAGS, "BurnedInAnnotation": "YES"}
+    f = _us_dicom(tmp_path / "a4c.dcm", _speckle((8, 32, 32)), **tags)
+    out = run_module("eco_echo_ef", f, output_dir=tmp_path / "o", model=FakeEFModel(), mean=TRAIN_MEAN,
+                     std=TRAIN_STD, frames=4)
+    assert out["phi_risk"] and out["pixel_export_blocked"]
+    assert any("BurnedInAnnotation=YES" in i for i in out["issues"])
+    assert sorted(p.name for p in (tmp_path / "o").iterdir()) == ["ef.json"]
 
 
 # --------------------------------------------------------------------------- thyroid
 
+THYROID_TAGS = dict(BodyPartExamined="THYROID", PixelSpacing=[0.2, 0.2], BurnedInAnnotation="NO")
+
 
 def test_thyroid_requires_opt_in(tmp_path, monkeypatch):
     monkeypatch.delenv("MEDIMG_ALLOW_RESTRICTED_WEIGHTS", raising=False)
-    f = _us_dicom(tmp_path / "thy.dcm", _speckle((64, 64)))
+    f = _us_dicom(tmp_path / "thy.dcm", _speckle((64, 64)), **THYROID_TAGS)
     with pytest.raises(RestrictedWeightsError):
         run_module("eco_thyroid_tirads", f, output_dir=tmp_path / "out")
     monkeypatch.setenv("MEDIMG_ALLOW_RESTRICTED_WEIGHTS", "1")
@@ -304,10 +504,31 @@ def test_thyroid_requires_opt_in(tmp_path, monkeypatch):
         run_module("eco_thyroid_tirads", f, output_dir=tmp_path / "out")
 
 
+def test_trfe_weights_loaded_with_weights_only(tmp_path, fake_torch, monkeypatch):
+    from medimg_kaggle.adapters import thyroid_trfe as mod
+
+    repo = tmp_path / "trfe"
+    (repo / "model").mkdir(parents=True)
+    (repo / "model" / "__init__.py").write_text("")
+    (repo / "model" / "trfeplus.py").write_text(
+        "class TRFEPLUS:\n"
+        "    def __init__(self, in_ch, out_ch): self.loaded = None\n"
+        "    def load_state_dict(self, s): self.loaded = s\n"
+        "    def to(self, d): return self\n"
+        "    def eval(self): return self\n"
+    )
+    monkeypatch.delitem(sys.modules, "model", raising=False)
+    monkeypatch.delitem(sys.modules, "model.trfeplus", raising=False)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    net = mod.load_trfeplus(repo, tmp_path / "trfe-plus_best.pth")
+    assert fake_torch.load_calls == [{"map_location": "cpu", "weights_only": True}]
+    assert net.loaded == {}
+
+
 def test_thyroid_tirads_with_mocked_trfe(tmp_path, fake_torch):
     pixels = _speckle((200, 200), mean=120)
     pixels[60:140, 80:120] = 40  # hypoechoic, taller-than-wide synthetic "nodule"
-    f = _us_dicom(tmp_path / "thy.dcm", pixels, PixelSpacing=[0.2, 0.2])
+    f = _us_dicom(tmp_path / "thy.dcm", pixels, **THYROID_TAGS)
     # 224/200 scale: rows 60..140 -> ~67..157, cols 80..120 -> ~90..134
     model = FakeTrfe(box=(67, 90, 157, 134))
     out = run_module(
@@ -327,19 +548,53 @@ def test_thyroid_tirads_with_mocked_trfe(tmp_path, fake_torch):
     assert t["points"] == 2 + 2 + 3 and t["tirads"] == "TR5" and t["complete"]
     assert t["recommendation"].startswith("FNA")
     assert any("TI-RADS discrepancy: report TR3, computed TR5" in i for i in out["issues"])
+    assert out["pixel_export_blocked"] is False
     assert np.load(out["mask_path"]).shape == (200, 200)
+
+
+def test_thyroid_rejects_wrong_acquisition_and_mixed_studies(tmp_path, fake_torch):
+    model = FakeTrfe(box=(60, 60, 120, 120))
+    heart = _us_dicom(tmp_path / "heart.dcm", _speckle((64, 64)), BodyPartExamined="HEART")
+    with pytest.raises(AcquisitionError, match="thyroid"):
+        run_module("eco_thyroid_tirads", heart, output_dir=tmp_path / "o1", model=model)
+    ct = _us_dicom(tmp_path / "ct.dcm", _speckle((64, 64)), Modality="CT", BodyPartExamined="THYROID")
+    with pytest.raises(AcquisitionError, match="not 'US'"):
+        run_module("eco_thyroid_tirads", ct, output_dir=tmp_path / "o2", model=model)
+    desc = _us_dicom(tmp_path / "desc.dcm", _speckle((64, 64)), StudyDescription="ECO TIROIDES")
+    assert run_module("eco_thyroid_tirads", desc, output_dir=tmp_path / "o3", model=model)["nodule"]["nodule_found"]
+
+    mixed = tmp_path / "mixed"
+    mixed.mkdir()
+    _us_dicom(mixed / "a.dcm", _speckle((64, 64)), StudyInstanceUID="1.1", **THYROID_TAGS)
+    _us_dicom(mixed / "b.dcm", _speckle((64, 64)), StudyInstanceUID="2.2", **THYROID_TAGS)
+    with pytest.raises(AcquisitionError, match="mixes 2 studies"):
+        run_module("eco_thyroid_tirads", mixed, output_dir=tmp_path / "o4", model=model)
+
+
+def test_thyroid_burned_in_blocks_mask_export(tmp_path, fake_torch):
+    tags = {**THYROID_TAGS, "BurnedInAnnotation": "YES"}
+    f = _us_dicom(tmp_path / "thy.dcm", _speckle((64, 64)), **tags)
+    out = run_module("eco_thyroid_tirads", f, output_dir=tmp_path / "o", model=FakeTrfe(box=(60, 60, 120, 120)))
+    assert out["phi_risk"] and out["pixel_export_blocked"]
+    assert out["mask_path"] is None
+    assert any("export blocked" in i for i in out["issues"])
+    assert sorted(p.name for p in (tmp_path / "o").iterdir()) == ["thyroid_tirads.json"]
 
 
 def test_thyroid_partial_features_lower_bound_and_no_nodule(tmp_path, fake_torch):
     np.save(tmp_path / "img.npy", _speckle((100, 100)))
+    with pytest.raises(AcquisitionError):
+        run_module("eco_thyroid_tirads", tmp_path / "img.npy", output_dir=tmp_path / "o0",
+                   model=FakeTrfe(box=(100, 50, 120, 170)))
     out = run_module("eco_thyroid_tirads", tmp_path / "img.npy", output_dir=tmp_path / "o1",
-                     model=FakeTrfe(box=(100, 50, 120, 170)), reported_tirads=1)
+                     model=FakeTrfe(box=(100, 50, 120, 170)), reported_tirads=1, acquisition="thyroid")
     t = out["tirads"]
     assert not t["complete"] and t["tirads"] == "TR1"  # wider-than-tall only: 0 points
     assert t["max_diameter_cm"] is None
     assert any("lower bound" in i for i in out["issues"])
     assert any("pixel spacing" in i for i in out["issues"])
+    assert any("asserted by caller" in i for i in out["issues"])
 
     empty = run_module("eco_thyroid_tirads", tmp_path / "img.npy", output_dir=tmp_path / "o2",
-                       model=FakeTrfe(box=(0, 0, 0, 0)))
+                       model=FakeTrfe(box=(0, 0, 0, 0)), acquisition="thyroid")
     assert empty["tirads"] is None and any("no nodule" in i for i in empty["issues"])
