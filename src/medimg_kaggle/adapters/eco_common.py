@@ -51,6 +51,24 @@ def file_pseudo_id(path: Path | str, root: Path | str | None = None) -> str | No
     return pseudonymize(path.name, "file")
 
 
+def weights_fingerprint(model_id: str, weights: Path | str | None) -> str:
+    """``<model_id>:sha256-<16 hex>`` of the checkpoint content (read in chunks).
+
+    Never includes the path or file name. ``injected-model`` when no weights
+    file was used; ``sha256-unavailable`` if the file cannot be read.
+    """
+    if not weights:
+        return f"{model_id}:injected-model"
+    digest = hashlib.sha256()
+    try:
+        with open(weights, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(chunk)
+    except OSError:
+        return f"{model_id}:sha256-unavailable"
+    return f"{model_id}:sha256-{digest.hexdigest()[:16]}"
+
+
 class RestrictedWeightsError(PermissionError):
     """Raised when a model with restricted/unverified weight terms is used without opt-in."""
 

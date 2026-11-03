@@ -42,6 +42,7 @@ from .eco_common import (
     resize_bilinear,
     resolve_opt,
     safe_torch_load,
+    weights_fingerprint,
 )
 
 UPSTREAM = "https://github.com/echonet/dynamic"
@@ -101,7 +102,7 @@ def resolve_normalization(opts: dict[str, Any], weights: str | None = None,
         sidecar = Path(str(weights) + ".norm.json")
         if sidecar.exists():
             data = json.loads(sidecar.read_text())
-            return _triplet(data["mean"], "mean"), _triplet(data["std"], "std"), str(sidecar)
+            return _triplet(data["mean"], "mean"), _triplet(data["std"], "std"), "<weights>.norm.json"
     if isinstance(checkpoint, dict) and checkpoint.get("mean") is not None and checkpoint.get("std") is not None:
         mean, std = checkpoint["mean"], checkpoint["std"]
         to_list = (lambda v: v.tolist() if hasattr(v, "tolist") else v)
@@ -273,7 +274,7 @@ class EchoNetDynamicAdapter(Adapter):
             "phi_risk": not export_ok,
             "pixel_export_blocked": not export_ok,
             "flags": flags,
-            "weights": str(weights) if weights else "injected-model",
+            "weights": weights_fingerprint(self.model_id, weights),
             "upstream": UPSTREAM,
             "license_note": LICENSE_NOTE,
         }

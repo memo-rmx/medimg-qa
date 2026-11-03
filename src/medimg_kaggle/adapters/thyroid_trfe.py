@@ -44,6 +44,7 @@ from .eco_common import (
     resize_bilinear,
     resolve_opt,
     safe_torch_load,
+    weights_fingerprint,
 )
 
 UPSTREAM = "https://github.com/haifangong/TRFE-Net-for-thyroid-nodule-segmentation"
@@ -233,7 +234,7 @@ class ThyroidTrfeAdapter(Adapter):
             "phi_risk": not export_ok,
             "pixel_export_blocked": not export_ok,
             "frame_index": frame_idx,
-            "weights": str(weights) if weights else "injected-model",
+            "weights": weights_fingerprint(self.model_id, weights),
             "upstream": UPSTREAM,
             "license_note": LICENSE_NOTE,
         }

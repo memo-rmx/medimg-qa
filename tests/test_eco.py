@@ -761,3 +761,30 @@ def test_thyroid_output_has_no_paths_and_checks_identity(tmp_path, fake_torch):
     out = run_module("eco_thyroid_tirads", missing, output_dir=tmp_path / "o3", model=model)
     assert out["identity"]["status"] == "missing"
     assert any("identity not verified" in i and "PatientID" in i for i in out["issues"])
+
+
+def test_weights_field_is_content_hash_without_path(tmp_path, fake_torch, monkeypatch):
+    import hashlib
+
+    from medimg_kaggle.adapters import echonet_dynamic as mod
+    from medimg_kaggle.adapters.eco_common import weights_fingerprint
+
+    monkeypatch.setattr(mod, "build_model", lambda state, device: FakeEFModel(50.0))
+    wdir = tmp_path / "pesos_privados"
+    wdir.mkdir()
+    w = wdir / "nombre_pesos_revelador.pt"
+    content = b"pesos-sinteticos" * 100_000  # > 1 MiB: varios bloques
+    w.write_bytes(content)
+    (wdir / "nombre_pesos_revelador.pt.norm.json").write_text(json.dumps({"mean": TRAIN_MEAN, "std": TRAIN_STD}))
+    f = _us_dicom(tmp_path / "a4c.dcm", _speckle((12, 48, 48)), **A4C_TAGS)
+    out = EchoNetDynamicAdapter().run(f, tmp_path / "out", weights=str(w), allow_restricted_weights=True,
+                                      frames=4).metadata
+    expected = f"echonet_dynamic:sha256-{hashlib.sha256(content).hexdigest()[:16]}"
+    assert out["weights"] == expected
+    text = json.dumps(out)
+    assert "nombre_pesos_revelador" not in text and "pesos_privados" not in text and str(tmp_path) not in text
+    saved = (tmp_path / "out" / "ef.json").read_text()
+    assert "nombre_pesos_revelador" not in saved and expected in saved
+
+    assert weights_fingerprint("thyroid_tirads_model", None) == "thyroid_tirads_model:injected-model"
+    assert weights_fingerprint("x", tmp_path / "no_existe.pt") == "x:sha256-unavailable"
