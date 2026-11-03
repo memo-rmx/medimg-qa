@@ -184,6 +184,38 @@ class MapOf(Spec):
         return out
 
 
+class Pattern(Spec):
+    """A string that must fully match ``regex`` (and contain no UID)."""
+
+    def __init__(self, regex: str):
+        self.regex = re.compile(regex)
+
+    def clean(self, value: Any, ctx: _Ctx) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str) and self.regex.fullmatch(value) and not _UID_IN_TEXT_RE.search(value):
+            return value
+        raise _Reject
+
+
+class OneOf(Spec):
+    """The first of ``specs`` that accepts the value (e.g. a token or a list of tokens)."""
+
+    def __init__(self, *specs: Spec):
+        self.specs = specs
+
+    def clean(self, value: Any, ctx: _Ctx) -> Any:
+        for spec in self.specs:
+            probe = _Ctx(ctx.output_dir, ctx.replacements)
+            try:
+                out = spec.clean(value, probe)
+            except _Reject:
+                continue
+            if probe.redacted == 0:
+                return out
+        raise _Reject
+
+
 def _clean_child(spec: Spec, value: Any, ctx: _Ctx) -> Any:
     try:
         return spec.clean(value, ctx)
@@ -213,10 +245,50 @@ _XRV = {"weights": TOKEN, "pathologies": MapOf(NUM), "upstream": URL}
 _IDENTITY = Obj({"patient_pseudo_id": PSEUDO, "study_pseudo_id": PSEUDO})
 _CHANGE = enum("new", "resolved", "increased", "decreased", "stable", "not_measurable")
 
+# --- ECO (ultrasound): pseudonymized identity, file pseudonyms, weights content hash.
+_ECO_IDENTITY = Obj({"study_pseudo_id": PSEUDO, "patient_pseudo_id": PSEUDO,
+                     "status": enum("consistent", "missing", "unverified", "mixed"), "missing": ListOf(TEXT)})
+_ECO_WEIGHTS = Pattern(r"[a-z0-9_]{1,64}:(?:sha256-[0-9a-f]{16}|sha256-unavailable|injected-model)")
+_ECO_COMMON = {
+    "source_pseudo_id": PSEUDO, "identity": _ECO_IDENTITY, "phi_risk": BOOL, "pixel_export_blocked": BOOL,
+    "flags": ListOf(TEXT), "weights": _ECO_WEIGHTS, "upstream": URL, "license_note": TEXT,
+}
+_ECO_THYROID = {
+    **_ECO_COMMON,
+    "nodule": Obj({"nodule_found": BOOL, "area_px": NUM, "bbox_px": ListOf(NUM), "height_px": NUM,
+                   "width_px": NUM, "height_mm": NUM, "width_mm": NUM, "max_diameter_cm": NUM,
+                   "taller_than_wide": BOOL, "echogenicity_ratio_hint": NUM}),
+    "tirads": Obj({"points": NUM, "tirads_level": NUM, "tirads": enum("TR1", "TR2", "TR3", "TR4", "TR5"),
+                   "complete": BOOL, "not_assessed": ListOf(TOKEN),
+                   "breakdown": MapOf(Obj({"value": OneOf(TOKEN, ListOf(TOKEN)), "points": NUM})),
+                   "max_diameter_cm": NUM, "recommendation": TEXT, "notes": ListOf(TEXT)}),
+    "mask_path": OUT_PATH, "frame_index": NUM,
+}
+_ECO_EF = {
+    **_ECO_COMMON,
+    "ef_percent": NUM, "ef_clip_sd": NUM, "ef_category": TEXT, "n_clips": NUM, "clip_starts": ListOf(NUM),
+    "clip_ef": ListOf(NUM), "n_frames": NUM, "frame_time_ms": NUM,
+    "normalization": Obj({"mean": ListOf(NUM), "std": ListOf(NUM),
+                          "source": enum("options", "env", "<weights>.norm.json", "checkpoint")}),
+}
+_ECO_TECHNICAL = Obj({
+    "n_files": NUM, "n_studies": NUM, "n_patients": NUM, "identity": _ECO_IDENTITY,
+    "phi_risk": BOOL, "pixel_export_blocked": BOOL, "order_provided": BOOL, "issues": ListOf(TEXT),
+    "files": ListOf(Obj({
+        "file_pseudo_id": PSEUDO, "study_pseudo_id": PSEUDO, "patient_pseudo_id": PSEUDO,
+        "burned_in_annotation": TOKEN, "acquisition_problems": ListOf(TEXT), "modality": TOKEN,
+        "body_part_examined": TOKEN, "laterality": TOKEN, "series_description": TOKEN, "transducer": TOKEN,
+        "pixel_spacing_mm": ListOf(NUM), "number_of_frames": NUM, "frame_time_ms": NUM, "is_cardiac": BOOL,
+        "quality": MapOf(NUM), "issues": ListOf(TEXT), "notes": ListOf(TEXT),
+    })),
+})
+
 #: Allowlist of the ``metadata`` returned by each raw model adapter.
 ADAPTER_SCHEMAS: dict[str, Spec] = {
     "totalsegmentator": _TOTALSEG,
     "torchxrayvision": Obj(_XRV),
+    "thyroid_tirads_model": Obj(_ECO_THYROID),
+    "echonet_dynamic": Obj(_ECO_EF),
 }
 
 #: Allowlist of the result of each implemented QA module.
@@ -236,6 +308,10 @@ MODULE_SCHEMAS: dict[str, Spec] = {
         "order_compared": BOOL, "issues": ListOf(TEXT),
     }),
     "common_report_qa": Obj({"issues": ListOf(TEXT)}),
+    "eco_technical_qa": _ECO_TECHNICAL,
+    "eco_thyroid_tirads": Obj({**_ECO_THYROID, "output_path": OUT_PATH, "reported_tirads": NUM,
+                               "issues": ListOf(TEXT)}),
+    "eco_echo_ef": Obj({**_ECO_EF, "output_path": OUT_PATH, "reported_ef": NUM, "issues": ListOf(TEXT)}),
     "common_prior_comparison": Obj({
         "identity": Obj({"status": enum("verified"), "patient_pseudo_id": PSEUDO,
                          "current_study_pseudo_id": PSEUDO, "prior_study_pseudo_id": PSEUDO}),
@@ -300,7 +376,7 @@ def export_output_path(path: str | Path | None, output_dir: str | Path,
 
 
 __all__ = [
-    "REDACTED", "Spec", "Obj", "ListOf", "MapOf", "enum",
+    "REDACTED", "Spec", "Obj", "ListOf", "MapOf", "Pattern", "OneOf", "enum",
     "NUM", "BOOL", "TOKEN", "TEXT", "PSEUDO", "URL", "DATE", "OUT_PATH",
     "ADAPTER_SCHEMAS", "MODULE_SCHEMAS", "EMPTY_SCHEMA",
     "schema_for", "export_structured", "export_output_path",

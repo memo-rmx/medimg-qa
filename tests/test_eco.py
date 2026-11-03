@@ -66,6 +66,16 @@ class _NoGrad:
         return False
 
 
+@pytest.fixture(autouse=True)
+def _eco_models_enabled(monkeypatch):
+    """Common license gate: ECO models are default_enabled: false (echonet also non_commercial).
+
+    Tests opt in explicitly; ``test_eco_modules_blocked_by_license_gate`` checks the default.
+    """
+    monkeypatch.setenv("MEDIMG_ENABLE_MODELS", "thyroid_tirads_model,echonet_dynamic")
+    monkeypatch.setenv("MEDIMG_ALLOW_NON_COMMERCIAL", "1")
+
+
 @pytest.fixture
 def fake_torch(monkeypatch):
     mod = types.ModuleType("torch")
@@ -300,25 +310,52 @@ def test_eco_technical_qa_single_study_and_acquisition(tmp_path):
     assert r["issues"] == [] and r["n_studies"] == 1
 
 
-def test_runner_marks_pixel_export_blocked(tmp_path, monkeypatch):
+def _run_runner(tmp_path, monkeypatch, module_id):
     import importlib.util
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
-    case = tmp_path / "input" / "ds" / "case1"
-    case.mkdir(parents=True)
-    _us_dicom(case / "a.dcm", _speckle((64, 64)), BurnedInAnnotation="YES", PixelSpacing=[0.1, 0.1])
-    monkeypatch.setenv("MEDIMG_MODULE_ID", "eco_technical_qa")
+    monkeypatch.setenv("MEDIMG_MODULE_ID", module_id)
     monkeypatch.setenv("MEDIMG_DATASET", "ds")
     monkeypatch.setenv("MEDIMG_SKIP_PIP", "1")
-    spec = importlib.util.spec_from_file_location("runner_eco", root / "kaggle" / "runner_template.py")
+    spec = importlib.util.spec_from_file_location(f"runner_eco_{module_id}", root / "kaggle" / "runner_template.py")
     r = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(r)
     r.KAGGLE_INPUT_ROOT = tmp_path / "input"
     r.KAGGLE_OUTPUT_ROOT = tmp_path / "out"
-    assert r.main() == 0
-    run = json.loads((tmp_path / "out" / "manifest.json").read_text())["runs"][0]
+    code = r.main()
+    return code, json.loads((tmp_path / "out" / "manifest.json").read_text())
+
+
+def test_runner_marks_pixel_export_blocked(tmp_path, monkeypatch):
+    case = tmp_path / "input" / "ds" / "case1"
+    case.mkdir(parents=True)
+    _us_dicom(case / "a.dcm", _speckle((64, 64)), BurnedInAnnotation="YES", PixelSpacing=[0.1, 0.1])
+    code, manifest = _run_runner(tmp_path, monkeypatch, "eco_technical_qa")
+    assert code == 0
+    run = manifest["runs"][0]
     assert run["status"] == "ok" and run["pixel_export_blocked"] is True
+    assert run["redacted_fields"] == 0 and run["metadata"]["files"][0]["file_pseudo_id"].startswith("file-")
+    text = json.dumps(manifest)
+    assert "case1" not in text and str(tmp_path) not in text and SYNTH_STUDY_UID not in text
+
+
+def test_runner_manifest_for_failing_eco_input_has_no_paths_or_traceback(tmp_path, monkeypatch):
+    # Mixed patients make eco_echo_ef raise; the error must not leak names, paths, UIDs or a traceback.
+    case = tmp_path / "input" / "ds" / "SYNTH-PATIENT-42_estudio"
+    case.mkdir(parents=True)
+    _us_dicom(case / "IM_revelador_1.dcm", _speckle((8, 32, 32)), **A4C_TAGS)
+    _us_dicom(case / "IM_revelador_2.dcm", _speckle((8, 32, 32)), PatientID="SYNTH-PT-0002", **A4C_TAGS)
+    monkeypatch.setenv("MEDIMG_ALLOW_RESTRICTED_WEIGHTS", "1")
+    code, manifest = _run_runner(tmp_path, monkeypatch, "eco_echo_ef")
+    assert code != 0
+    runs = manifest["runs"]
+    assert runs and all(r["status"] == "error" for r in runs)
+    text = json.dumps(manifest)
+    for leak in ("SYNTH-PATIENT-42", "IM_revelador", str(tmp_path), SYNTH_STUDY_UID, SYNTH_PATIENT_ID,
+                 "SYNTH-PT-0002", "Traceback", "traceback"):
+        assert leak not in text, leak
+    assert all("traceback" not in r and r["input"] == r["output_dir"] for r in runs)
 
 
 # --------------------------------------------------------------------------- EF
@@ -508,6 +545,17 @@ def test_echo_ef_burned_in_marks_case(tmp_path, fake_torch):
 # --------------------------------------------------------------------------- thyroid
 
 THYROID_TAGS = dict(BodyPartExamined="THYROID", PixelSpacing=[0.2, 0.2], BurnedInAnnotation="NO")
+
+
+def test_eco_modules_blocked_by_license_gate(tmp_path, monkeypatch):
+    from medimg_kaggle.qa.license_audit import LicenseError
+
+    monkeypatch.delenv("MEDIMG_ENABLE_MODELS", raising=False)
+    monkeypatch.delenv("MEDIMG_ALLOW_NON_COMMERCIAL", raising=False)
+    f = _us_dicom(tmp_path / "thy.dcm", _speckle((64, 64)), **THYROID_TAGS)
+    for module in ("eco_thyroid_tirads", "eco_echo_ef"):
+        with pytest.raises(LicenseError):
+            run_module(module, f, output_dir=tmp_path / "out")
 
 
 def test_thyroid_requires_opt_in(tmp_path, monkeypatch):
@@ -788,3 +836,88 @@ def test_weights_field_is_content_hash_without_path(tmp_path, fake_torch, monkey
 
     assert weights_fingerprint("thyroid_tirads_model", None) == "thyroid_tirads_model:injected-model"
     assert weights_fingerprint("x", tmp_path / "no_existe.pt") == "x:sha256-unavailable"
+
+
+# --------------------------------------------------------------------------- export allowlist
+
+
+def _export(value, module_id=None, model_id=None, output_dir=None, replacements=None):
+    from medimg_kaggle.qa import export
+
+    return export.export_structured(value, export.schema_for(module_id=module_id, model_id=model_id),
+                                    output_dir=output_dir, replacements=replacements)
+
+
+def test_eco_schemas_declared():
+    from medimg_kaggle.qa import export
+
+    for module in ECO_MODULES:
+        assert module in export.MODULE_SCHEMAS
+    for model in ("thyroid_tirads_model", "echonet_dynamic"):
+        assert model in export.ADAPTER_SCHEMAS
+
+
+def test_eco_technical_qa_passes_allowlist_and_redacts_injected(tmp_path):
+    study = tmp_path / "s"
+    study.mkdir()
+    view = {"TransducerData": "L12-5", "SeriesDescription": "ECO TIROIDES", "BodyPartExamined": "THYROID"}
+    _us_dicom(study / "a.dcm", _speckle((64, 64)), PixelSpacing=[0.1, 0.1], BurnedInAnnotation="NO", **view)
+    _us_dicom(study / "b.dcm", _speckle((8, 64, 64)), PixelSpacing=[0.1, 0.1], FrameTime=33.3, **view)
+    r = run_module("eco_technical_qa", study, order={"acquisition": "thyroid"})
+    clean, redacted = _export(r, module_id="eco_technical_qa")
+    assert redacted == 0, clean
+    assert clean == json.loads(json.dumps(r))
+
+    r["files"][0]["file_pseudo_id"] = str(study / "a.dcm")
+    r["files"][0]["study_pseudo_id"] = SYNTH_STUDY_UID
+    r["identity"]["patient_pseudo_id"] = SYNTH_PATIENT_ID
+    r["source_file"] = str(study / "a.dcm")
+    r["issues"].append(f"fallo en {study / 'a.dcm'} con UID {SYNTH_STUDY_UID}")
+    clean, redacted = _export(r, module_id="eco_technical_qa")
+    assert redacted == 4  # 3 invalid pseudonyms + 1 unknown key
+    text = json.dumps(clean)
+    assert str(study) not in text and SYNTH_STUDY_UID not in text and SYNTH_PATIENT_ID not in text
+
+
+def test_eco_echo_ef_passes_allowlist_and_redacts_injected(tmp_path, fake_torch):
+    w = tmp_path / "w.pt"
+    w.write_bytes(b"pesos-sinteticos")
+    f = _us_dicom(tmp_path / "a4c.dcm", _speckle((8, 32, 32)), **A4C_TAGS)
+    out_dir = tmp_path / "o"
+    r = run_module("eco_echo_ef", f, output_dir=out_dir, model=FakeEFModel(), mean=TRAIN_MEAN, std=TRAIN_STD,
+                   frames=4, reported_ef=60, weights=str(w))
+    clean, redacted = _export(r, module_id="eco_echo_ef", output_dir=out_dir)
+    assert redacted == 0, clean
+    assert clean["output_path"] == "ef.json" and clean["weights"].startswith("echonet_dynamic:sha256-")
+    meta = json.loads((out_dir / "ef.json").read_text())
+    assert _export(meta, model_id="echonet_dynamic", output_dir=out_dir)[1] == 0
+
+    r.update(weights=str(w), source_pseudo_id=str(f), output_path=str(tmp_path / "fuera.json"))
+    r["identity"]["study_pseudo_id"] = SYNTH_STUDY_UID
+    clean, redacted = _export(r, module_id="eco_echo_ef", output_dir=out_dir)
+    assert redacted == 4
+    text = json.dumps(clean)
+    assert str(tmp_path) not in text and SYNTH_STUDY_UID not in text
+
+
+def test_eco_thyroid_passes_allowlist_and_redacts_injected(tmp_path, fake_torch):
+    f = _us_dicom(tmp_path / "thy.dcm", _speckle((200, 200)), **THYROID_TAGS)
+    out_dir = tmp_path / "o"
+    feats = {"composition": "solid", "echogenicity": "hypoechoic", "margin": "smooth",
+             "echogenic_foci": ["punctate"]}
+    r = run_module("eco_thyroid_tirads", f, output_dir=out_dir, model=FakeTrfe(box=(60, 60, 120, 120)),
+                   features=feats, reported_tirads="TR3")
+    clean, redacted = _export(r, module_id="eco_thyroid_tirads", output_dir=out_dir)
+    assert redacted == 0, clean
+    assert clean["mask_path"] == "nodule_mask.npy" and clean["output_path"] == "thyroid_tirads.json"
+    assert clean["tirads"]["breakdown"]["echogenic_foci"]["value"] == ["punctate"]
+    meta = json.loads((out_dir / "thyroid_tirads.json").read_text())
+    assert _export(meta, model_id="thyroid_tirads_model", output_dir=out_dir)[1] == 0
+
+    r["identity"]["patient_pseudo_id"] = SYNTH_PATIENT_ID
+    r["mask_path"] = str(tmp_path / "thy.dcm")
+    r["flags"].append(f"ruta {f}")
+    clean, redacted = _export(r, module_id="eco_thyroid_tirads", output_dir=out_dir)
+    assert redacted == 2
+    text = json.dumps(clean)
+    assert str(tmp_path) not in text and SYNTH_PATIENT_ID not in text

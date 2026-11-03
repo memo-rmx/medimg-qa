@@ -7,37 +7,19 @@ lazily by the adapters themselves. Nothing in this file downloads weights.
 from __future__ import annotations
 
 import hashlib
-import hmac
 import os
-import secrets
 from pathlib import Path
 from typing import Any
+
+# Pseudonyms come from the common contract (``qa.contract.pseudonymize``:
+# HMAC-SHA256 keyed by MEDIMG_PSEUDO_KEY, or an ephemeral per-process key;
+# ``st`` = StudyInstanceUID, ``pt`` = PatientID, ``file`` = file path).
+# UIDs, PatientID and paths never leave the ECO modules in clear.
+from ..qa.contract import PSEUDO_KEY_ENV, pseudonymize  # noqa: F401 - re-exported
 
 #: Env var that opts in to models whose weights are not under a verified
 #: permissive license (non-commercial, research-only, unlicensed or gated).
 RESTRICTED_WEIGHTS_ENV = "MEDIMG_ALLOW_RESTRICTED_WEIGHTS"
-
-
-#: Env var with the HMAC key for pseudonyms (same contract as
-#: ``medimg_kaggle.qa.contract``). Without it an ephemeral per-process key is
-#: used: pseudonyms are consistent within one run and unlinkable across runs.
-PSEUDO_KEY_ENV = "MEDIMG_PSEUDO_KEY"
-_EPHEMERAL_KEY = secrets.token_bytes(32)
-
-
-def pseudonymize(value: Any, prefix: str) -> str | None:
-    """Keyed, irreversible pseudonym ``<prefix>-<16 hex>`` (None/empty stays None).
-
-    ``hmac(key, f"{prefix}:{value}", sha256)``: ``st`` for StudyInstanceUID,
-    ``pt`` for PatientID, ``file`` for file paths. UIDs, PatientID and paths
-    never leave the ECO modules in clear.
-    """
-    if value is None or str(value).strip() == "":
-        return None
-    env = os.environ.get(PSEUDO_KEY_ENV)
-    key = env.encode("utf-8") if env else _EPHEMERAL_KEY
-    digest = hmac.new(key, f"{prefix}:{str(value).strip()}".encode("utf-8"), hashlib.sha256).hexdigest()
-    return f"{prefix}-{digest[:16]}"
 
 
 def file_pseudo_id(path: Path | str, root: Path | str | None = None) -> str | None:
