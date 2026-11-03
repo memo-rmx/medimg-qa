@@ -178,10 +178,14 @@ Código: `src/medimg_kaggle/adapters/rx_models.py` (carga de DICOM/PNG/`.npy`, a
 `src/medimg_kaggle/qa/rx_modules.py` + `qa/rx_measurements.py` (geometría determinista).
 Fuentes y licencias de pesos en `models/catalog/rx.yaml` (`license_source`, `default_enabled`).
 
-- `rx_bone_age`: `ianpan/bone-age` (Apache-2.0); requiere sexo (`sex=`, `patient_sex` en el sidecar de orden o `PatientSex`); compara con `age_years`/`age_months` si se da.
-- `rx_fracture`: YOLOv8 (Ultralytics, AGPL-3.0) con pesos GRAZPEDWRI-DX indicados explícitamente (`weights=`); solo muñeca pediátrica.
+- `rx_bone_age`: `ianpan/bone-age` (licencia sin confirmar → desactivado). `trust_remote_code` solo con `revision=` = SHA de commit completo auditado y `artifact_sha256` de todos los archivos .py/.json/pesos (o `hf_revision`/`artifact_sha256` en el catálogo, hoy vacíos); se descarga, verifica y carga con `local_files_only=True`. Requiere sexo (`sex=`, `patient_sex` en el sidecar de orden o `PatientSex`); compara con `age_years`/`age_months` si se da.
+- `rx_fracture`: YOLOv8 con pesos GRAZPEDWRI-DX indicados explícitamente (`weights=`); solo muñeca pediátrica. Obligaciones separadas en `license_obligations`: pesos MIT (conservar aviso) vs. código Ultralytics AGPL-3.0 (copyleft, también por uso en red).
 - `rx_tubes_lines`: contrato de 11 etiquetas RANZCR CLiP; pesos **no comerciales** → requiere `checkpoint=` y `accept_license=True`.
 - `rx_knee_kl`: clasificador KL 0-4 (checkpoint TorchScript del usuario; licencia de KneeNet sin verificar).
 - `rx_cobb`, `rx_leg_length`, `rx_ped_acetabular`: medición geométrica sobre landmarks de un sidecar `<imagen>.landmarks.json` (o `landmarks.json` dentro del directorio DICOM), de `landmarks=` o de un modelo de landmarks TorchScript (`checkpoint=`).
 
-Ningún peso se descarga por defecto ni en las pruebas; los pesos marcados `non_commercial`/`gated` no se cargan sin `accept_license=True`.
+Todas las entradas RX tienen `default_enabled: false` (también las `custom`): ningún modelo corre sin `enable_model=True`, y los `non_commercial`/`gated` además exigen `accept_license=True`. Los landmarks manuales no necesitan modelo.
+
+Umbrales en mm (`rx_leg_length`) solo con calibración válida en el plano del paciente: `pixel_spacing_mm` explícito, `PixelSpacing` con `PixelSpacingCalibrationType`, o (opt-in `accept_estimated_magnification=True`) `ImagerPixelSpacing / EstimatedRadiographicMagnificationFactor`. `ImagerPixelSpacing` sin corrección → `assessment: not_assessable`.
+
+Ningún peso se descarga en las pruebas.

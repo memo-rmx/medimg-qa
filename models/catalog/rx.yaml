@@ -59,9 +59,10 @@ models:
   # rx_leg_length, rx_knee_kl, rx_ped_acetabular). Adapters:
   # src/medimg_kaggle/adapters/rx_models.py; modules: src/medimg_kaggle/qa/rx_modules.py.
   # Extra fields: license_source (URL backing license_weights), license_verified
-  # (how it was checked), default_enabled (false = never loaded unless the
-  # caller provides weights explicitly and, for non_commercial/gated, passes
-  # accept_license=True).
+  # (how it was checked), default_enabled (fail-closed gate enforced by
+  # adapters.rx_models.check_license: false or missing = refuses to run unless
+  # the caller passes enable_model=True; non_commercial/gated additionally need
+  # accept_license=True), license_obligations (per component: weights vs code).
   # Verification note (2026-11-03): huggingface.co and github.com were not
   # reachable from the build sandbox; license facts below come from web-search
   # extracts of the model cards / dataset pages and MUST be re-checked on the
@@ -75,17 +76,26 @@ models:
     upstream_repo: https://huggingface.co/ianpan/bone-age
     weights_source: "https://huggingface.co/ianpan/bone-age (transformers AutoModel, trust_remote_code=True; optional crop model https://huggingface.co/ianpan/bone-age-crop, not used by default)"
     license_code: Apache-2.0
-    license_weights: "Apache-2.0 (model card metadata `license: apache-2.0`; card states research/demonstration use only, not approved for clinical use). Training data: RSNA Pediatric Bone Age Challenge 2017 dataset, which carries its own RSNA terms."
+    license_weights: "UNCONFIRMED: a web-search extract reports model card metadata `license: apache-2.0` (card: research/demonstration use only, not approved for clinical use), but the card and the repo files were not read directly. Training data: RSNA Pediatric Bone Age Challenge 2017 dataset, with its own RSNA terms."
     license_source: https://huggingface.co/ianpan/bone-age
-    license_verified: "web search extract of the HF model card, 2026-11-03 (page not directly reachable from sandbox)"
-    license_flags: [none]
-    default_enabled: true
+    license_verified: "NOT confirmed - web search extract only, 2026-11-03 (huggingface.co not reachable from sandbox)"
+    license_flags: [custom]
+    default_enabled: false
+    hf_repo: ianpan/bone-age
+    # Must be filled after auditing the repo (modeling.py + config.json auto_map)
+    # at a specific commit: full 40-hex commit SHA, and sha256 of EVERY .py/.json/
+    # weight file of that snapshot. The adapter refuses to use trust_remote_code
+    # while either is empty.
+    hf_revision: null
+    artifact_sha256: {}
     approx_vram_gb: unknown
     pip_install: pip install transformers timm albumentations torch
     notes: >
       Backs rx_bone_age (BoneAgeAdapter). Requires patient sex (opts sex=, order
       sidecar patient_sex, or DICOM PatientSex). trust_remote_code executes code
-      from the HF repo: pin `revision=` to an audited commit. Card reports MAE
+      from the HF repo: the adapter only loads a snapshot pinned to a full commit
+      SHA whose files all match artifact_sha256, then loads it with
+      local_files_only=True and rejects cross-repo auto_map code. Card reports MAE
       ~4.2 months on the RSNA test set using its crop + histogram matching steps,
       which this adapter does not replicate by default.
 
@@ -116,8 +126,12 @@ models:
     task: object detection (fracture + 8 other GRAZPEDWRI-DX classes)
     upstream_repo: https://github.com/ultralytics/ultralytics
     weights_source: "https://huggingface.co/niluan1103/yolov8_fx (YOLOv8 .pt trained on GRAZPEDWRI-DX); pass weights=<file.pt> or hf_repo= + hf_filename=; never auto-downloaded"
-    license_code: AGPL-3.0 (Ultralytics)
-    license_weights: "MIT per the HF model card metadata (niluan1103/yolov8_fx). Training data GRAZPEDWRI-DX is CC BY 4.0 (Nagy et al., Sci Data 2022, https://www.nature.com/articles/s41597-022-01328-z). Ultralytics AGPL-3.0 applies to the inference code (network-service copyleft)."
+    license_code: AGPL-3.0 (Ultralytics inference library)
+    license_weights: "MIT per the HF model card metadata (niluan1103/yolov8_fx; web-search extract, unconfirmed). Training data GRAZPEDWRI-DX: CC BY 4.0 (Nagy et al., Sci Data 2022, https://www.nature.com/articles/s41597-022-01328-z)."
+    license_obligations:
+      weights: "MIT (niluan1103/yolov8_fx): keep the copyright and MIT permission notice with any copy or redistribution of the .pt file; no copyleft, no warranty. Verify on https://huggingface.co/niluan1103/yolov8_fx."
+      training_data: "CC BY 4.0 (GRAZPEDWRI-DX): attribute Nagy et al. 2022 when publishing results or redistributing derived data."
+      code: "AGPL-3.0 (Ultralytics, https://github.com/ultralytics/ultralytics/blob/main/LICENSE): applies to the ultralytics package, independent of the weights' MIT license. Distributing it, or offering software that uses it to users over a network (AGPL s.13), requires releasing the corresponding source of the combined work under AGPL-3.0, or obtaining an Ultralytics Enterprise license. Internal research runs on Kaggle trigger no distribution."
     license_source: https://huggingface.co/niluan1103/yolov8_fx
     license_verified: "web search extract of the HF model card and dataset listings, 2026-11-03"
     license_flags: [custom]
@@ -165,9 +179,12 @@ models:
     approx_vram_gb: unknown
     pip_install: pip install pydicom
     notes: >
-      Backs rx_leg_length. Uses PixelSpacing, else ImagerPixelSpacing (detector
-      plane: includes geometric magnification, so calibrate stitched images).
-      Without spacing it reports pixels and does not flag.
+      Backs rx_leg_length. mm thresholds only with a calibrated patient-plane
+      spacing: explicit pixel_spacing_mm (opts/sidecar, e.g. from a calibration
+      marker), DICOM PixelSpacing with PixelSpacingCalibrationType, or (opt-in
+      accept_estimated_magnification=True) ImagerPixelSpacing divided by
+      EstimatedRadiographicMagnificationFactor. ImagerPixelSpacing alone is at
+      the detector plane (uncorrected magnification): result is not_assessable.
 
   - id: knee_kl_rx
     medmlx_package: null

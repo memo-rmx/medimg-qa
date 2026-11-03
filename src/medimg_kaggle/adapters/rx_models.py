@@ -22,13 +22,19 @@ Common options accepted by the adapters below:
     tests and for non-torch runtimes such as ONNX Runtime).
 ``device``
     ``"cpu"``/``"cuda"``; defaults to CUDA when available.
+``enable_model``
+    Required for every catalog entry with ``default_enabled: false`` (all RX
+    P2 entries, including ``custom``-licensed ones): an explicit opt-in after
+    reviewing the entry's license and source.
 ``accept_license``
-    Required for weights flagged non-commercial/gated in the catalog.
+    Additionally required for weights flagged non-commercial/gated.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -47,10 +53,23 @@ class LicenseNotAcceptedError(PermissionError):
     """Raised when restricted (non-commercial/gated) weights are used without opt-in."""
 
 
+class ModelDisabledError(PermissionError):
+    """Raised when a catalog entry with ``default_enabled: false`` runs without ``enable_model=True``."""
+
+
 def check_license(model_id: str, opts: dict[str, Any]) -> list[str]:
-    """Return the catalog license flags; raise if restricted and not accepted."""
+    """Return the catalog license flags; raise unless the entry is enabled and accepted.
+
+    ``default_enabled`` is fail-closed: a missing value counts as false.
+    """
     entry = get_model(model_id)
     flags = list(entry.get("license_flags") or [])
+    if entry.get("default_enabled") is not True and not opts.get("enable_model"):
+        raise ModelDisabledError(
+            f"{model_id!r} is default_enabled: false in models/catalog/rx.yaml (license_flags={flags}; "
+            f"weights license: {entry.get('license_weights', 'unknown')}). Review "
+            f"{entry.get('license_source') or 'the catalog entry'} and pass enable_model=True to run it."
+        )
     restricted = sorted(RESTRICTED_FLAGS.intersection(flags))
     if restricted and not opts.get("accept_license"):
         raise LicenseNotAcceptedError(
@@ -72,8 +91,12 @@ class RxImage:
     """A single 2-D grayscale radiograph plus the header facts modules need."""
 
     pixels: Any  # numpy float32 (H, W)
-    pixel_spacing_mm: tuple[float, float] | None = None  # (row, col)
+    #: (row, col) mm at the patient plane, set ONLY when calibrated (see _spacing).
+    pixel_spacing_mm: tuple[float, float] | None = None
     spacing_source: str | None = None
+    #: detector-plane / uncalibrated spacing, informative only (never used for mm thresholds).
+    uncalibrated_spacing_mm: tuple[float, float] | None = None
+    uncalibrated_spacing_source: str | None = None
     header: dict[str, Any] = field(default_factory=dict)
     source_path: Path | None = None
 
@@ -92,18 +115,56 @@ def _pick_file(path: Path) -> Path:
     return chosen
 
 
-def _spacing(ds: Any) -> tuple[tuple[float, float] | None, str | None]:
-    for tag in ("PixelSpacing", "ImagerPixelSpacing"):
-        value = getattr(ds, tag, None)
+def _pair(value: Any) -> tuple[float, float] | None:
+    try:
         if value is not None and len(value) >= 2:
-            try:
-                return (float(value[0]), float(value[1])), tag
-            except (TypeError, ValueError):
-                continue
-    return None, None
+            pair = (float(value[0]), float(value[1]))
+            if pair[0] > 0 and pair[1] > 0:
+                return pair
+    except (TypeError, ValueError):
+        pass
+    return None
 
 
-def load_rx_image(input_path: Path | str) -> RxImage:
+def _spacing(ds: Any, accept_estimated_magnification: bool = False) -> dict[str, Any]:
+    """Classify the DICOM pixel spacing of a projection radiograph.
+
+    Returns ``{"calibrated": (row, col) | None, "calibrated_source", "uncalibrated",
+    "uncalibrated_source"}``. Only these count as calibrated (usable for mm thresholds):
+
+    * ``PixelSpacing`` with ``PixelSpacingCalibrationType`` (0028,0A02) present
+      (GEOMETRY / FIDUCIAL calibration to the patient plane);
+    * ``ImagerPixelSpacing / EstimatedRadiographicMagnificationFactor`` when the
+      caller opts in with ``accept_estimated_magnification=True``.
+
+    ``ImagerPixelSpacing`` alone is at the detector plane (includes geometric
+    magnification) and ``PixelSpacing`` without a calibration type is often
+    just a copy of it: both are reported as uncalibrated only.
+    """
+    pixel = _pair(getattr(ds, "PixelSpacing", None))
+    imager = _pair(getattr(ds, "ImagerPixelSpacing", None))
+    cal_type = str(getattr(ds, "PixelSpacingCalibrationType", "") or "").strip()
+    out: dict[str, Any] = {"calibrated": None, "calibrated_source": None,
+                           "uncalibrated": None, "uncalibrated_source": None}
+    if pixel and cal_type:
+        out.update(calibrated=pixel, calibrated_source=f"PixelSpacing (PixelSpacingCalibrationType={cal_type})")
+        return out
+    try:
+        magnification = float(getattr(ds, "EstimatedRadiographicMagnificationFactor", 0) or 0)
+    except (TypeError, ValueError):
+        magnification = 0.0
+    if imager and magnification > 0 and accept_estimated_magnification:
+        out.update(calibrated=(imager[0] / magnification, imager[1] / magnification),
+                   calibrated_source=f"ImagerPixelSpacing/EstimatedRadiographicMagnificationFactor({magnification:g})")
+        return out
+    if pixel:
+        out.update(uncalibrated=pixel, uncalibrated_source="PixelSpacing (no PixelSpacingCalibrationType)")
+    elif imager:
+        out.update(uncalibrated=imager, uncalibrated_source="ImagerPixelSpacing (detector plane, not magnification-corrected)")
+    return out
+
+
+def load_rx_image(input_path: Path | str, accept_estimated_magnification: bool = False) -> RxImage:
     """Load a radiograph from DICOM (file or directory), ``.npy`` or a PNG/JPEG.
 
     MONOCHROME1 DICOMs are inverted so that bone is always bright. Only the
@@ -142,7 +203,7 @@ def load_rx_image(input_path: Path | str) -> RxImage:
     photometric = str(getattr(ds, "PhotometricInterpretation", "")).upper()
     if photometric == "MONOCHROME1":
         arr = arr.max() - arr
-    spacing, source = _spacing(ds)
+    sp = _spacing(ds, accept_estimated_magnification)
     header = {
         "Modality": str(getattr(ds, "Modality", "")) or None,
         "BodyPartExamined": str(getattr(ds, "BodyPartExamined", "")) or None,
@@ -150,7 +211,15 @@ def load_rx_image(input_path: Path | str) -> RxImage:
         "PatientAge": str(getattr(ds, "PatientAge", "")) or None,
         "PhotometricInterpretation": photometric or None,
     }
-    return RxImage(arr, spacing, source, header, path)
+    return RxImage(
+        pixels=arr,
+        pixel_spacing_mm=sp["calibrated"],
+        spacing_source=sp["calibrated_source"],
+        uncalibrated_spacing_mm=sp["uncalibrated"],
+        uncalibrated_spacing_source=sp["uncalibrated_source"],
+        header=header,
+        source_path=path,
+    )
 
 
 def _to_gray(arr: Any) -> Any:
@@ -393,33 +462,114 @@ class KneeKLAdapter(Adapter):
         return RunResult(path, payload)
 
 
-class BoneAgeAdapter(Adapter):
-    """RSNA bone age regression via the ``ianpan/bone-age`` HF model (Apache-2.0).
+class ArtifactIntegrityError(RuntimeError):
+    """Raised when a downloaded model snapshot does not match its pinned hashes."""
 
-    Follows the model card: ``AutoModel.from_pretrained(repo, trust_remote_code=True)``,
-    ``x = model.preprocess(img)``, then ``model(x, female)`` returns bone age in
-    months. ``sex`` (``"F"``/``"M"``) is required: from opts or DICOM PatientSex.
-    ``trust_remote_code`` runs code from the HF repo, so pin ``revision=`` to an
-    audited commit for anything beyond a research sandbox.
+
+COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+#: Files that can carry code or weights; every one of them must be hash-pinned.
+PINNED_SUFFIXES = (".py", ".json", ".safetensors", ".bin", ".pt", ".pth", ".ckpt", ".onnx", ".pkl", ".npz")
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_snapshot(local_dir: Path, expected: dict[str, str]) -> dict[str, str]:
+    """Check every code/weight/config file of a snapshot against ``expected`` sha256.
+
+    Fails closed: unexpected files (not in the audited list), missing files and
+    hash mismatches all raise :class:`ArtifactIntegrityError`. Also rejects a
+    ``config.json`` ``auto_map`` that pulls remote code from another repo
+    (``"other/repo--module.Class"``), which the local hashes would not cover.
+    """
+    if not expected:
+        raise ArtifactIntegrityError("no artifact_sha256 given: refusing to load unaudited remote code/weights")
+    local_dir = Path(local_dir)
+    actual: dict[str, str] = {}
+    for f in sorted(local_dir.rglob("*")):
+        rel = f.relative_to(local_dir)
+        if not f.is_file() or rel.parts[0].startswith("."):  # skip .cache/.git metadata
+            continue
+        if f.suffix.lower() in PINNED_SUFFIXES:
+            actual[rel.as_posix()] = sha256_file(f)
+    expected = {k: str(v).lower() for k, v in expected.items()}
+    problems = []
+    unexpected = sorted(set(actual) - set(expected))
+    missing = sorted(set(expected) - set(actual))
+    mismatched = sorted(k for k in expected if k in actual and actual[k] != expected[k])
+    if unexpected:
+        problems.append(f"unpinned files: {unexpected}")
+    if missing:
+        problems.append(f"missing files: {missing}")
+    if mismatched:
+        problems.append(f"sha256 mismatch: {mismatched}")
+    if problems:
+        raise ArtifactIntegrityError(f"snapshot {local_dir} failed verification: " + "; ".join(problems))
+    config = local_dir / "config.json"
+    if config.exists():
+        auto_map = json.loads(config.read_text(encoding="utf-8")).get("auto_map") or {}
+        refs = [v for vals in auto_map.values() for v in (vals if isinstance(vals, list) else [vals])]
+        if any(isinstance(v, str) and "--" in v for v in refs):
+            raise ArtifactIntegrityError(f"config.json auto_map references code in another repo: {refs}")
+    return actual
+
+
+class BoneAgeAdapter(Adapter):
+    """RSNA bone age regression via the ``ianpan/bone-age`` HF model.
+
+    Follows the model card: ``x = model.preprocess(img)``, then ``model(x, female)``
+    returns bone age in months. ``sex`` (``"F"``/``"M"``) is required: from opts
+    or DICOM PatientSex.
+
+    The model needs ``trust_remote_code`` (it executes ``modeling.py`` from the
+    repo), so loading from the Hub is fail-closed:
+
+    * ``revision`` must be a full 40-hex commit SHA (opts or catalog
+      ``hf_revision``) - branch/tag names are mutable and are rejected;
+    * the snapshot is downloaded to disk first and every code/config/weight
+      file must match ``artifact_sha256`` (opts or catalog) - see
+      :func:`verify_snapshot`;
+    * only then is it loaded with ``local_files_only=True``.
     """
 
     model_id = "rsna_bone_age"
     default_repo = "ianpan/bone-age"
 
-    def _load(self, opts: dict[str, Any]) -> Any:
+    def _load(self, opts: dict[str, Any]) -> tuple[Any, str]:
         if opts.get("model") is not None:
-            return opts["model"]
+            return opts["model"], "in-memory model"
+        entry = get_model(self.model_id)
+        repo = opts.get("hf_repo") or entry.get("hf_repo") or self.default_repo
+        revision = str(opts.get("revision") or entry.get("hf_revision") or "").strip().lower()
+        if not COMMIT_SHA_RE.match(revision):
+            raise ValueError(
+                "trust_remote_code is only allowed with revision= pinned to an audited full 40-character "
+                f"commit SHA of {repo} (got {revision or 'none'!r}); set it in opts or catalog hf_revision."
+            )
+        expected = opts.get("artifact_sha256") or entry.get("artifact_sha256") or {}
+        if not expected:
+            raise ArtifactIntegrityError(
+                f"no artifact_sha256 for {repo}@{revision}: pin the sha256 of every file of the audited snapshot "
+                "(opts artifact_sha256= or catalog artifact_sha256)"
+            )
         try:
+            from huggingface_hub import snapshot_download
             from transformers import AutoModel
         except ImportError as exc:
             raise RuntimeError(
-                "transformers is not installed. Install with `pip install transformers timm albumentations torch` "
+                "transformers/huggingface_hub are not installed. Install with "
+                "`pip install transformers huggingface_hub timm albumentations torch` "
                 "(see models/catalog/rx.yaml:rsna_bone_age)."
             ) from exc
-        model = AutoModel.from_pretrained(
-            opts.get("hf_repo", self.default_repo), trust_remote_code=True, revision=opts.get("revision")
-        )
-        return model.eval()
+        local_dir = Path(snapshot_download(repo, revision=revision, local_dir=opts.get("cache_dir")))
+        verify_snapshot(local_dir, expected)
+        model = AutoModel.from_pretrained(str(local_dir), trust_remote_code=True, local_files_only=True)
+        return model.eval(), f"hf:{repo}@{revision}"
 
     def run(self, input_path: Path, output_dir: Path, **opts: Any) -> RunResult:
         import numpy as np
@@ -436,9 +586,10 @@ class BoneAgeAdapter(Adapter):
             months = float(np.asarray(opts["predict"](uint8, female)).reshape(-1)[0])
             source = "predict-callable"
         else:
+            model, source = self._load(opts)  # pin/hash checks run before any torch import
+
             import torch
 
-            model = self._load(opts)
             device = _default_device(opts)
             x = model.preprocess(uint8) if hasattr(model, "preprocess") else uint8
             x = torch.from_numpy(np.ascontiguousarray(x)).unsqueeze(0).unsqueeze(0).float().to(device)
@@ -447,7 +598,6 @@ class BoneAgeAdapter(Adapter):
             with torch.no_grad():
                 out = model(x, torch.tensor([female]).to(device))
             months = float(_to_numpy(out).reshape(-1)[0])
-            source = f"hf:{opts.get('hf_repo', self.default_repo)}" if opts.get("model") is None else "in-memory model"
 
         payload = {
             "bone_age_months": round(months, 2),
@@ -562,7 +712,7 @@ class LandmarkAdapter(Adapter):
 
     def run(self, input_path: Path, output_dir: Path, **opts: Any) -> RunResult:
         flags = check_license(self.model_id, opts)
-        img = load_rx_image(input_path)
+        img = load_rx_image(input_path, bool(opts.get("accept_estimated_magnification")))
         size = opts.get("input_size", 512)
         hw = (size, size) if isinstance(size, int) else (int(size[0]), int(size[1]))
         predict, source = build_predictor(self.model_id, opts)
@@ -575,6 +725,8 @@ class LandmarkAdapter(Adapter):
             "landmarks": dict(zip(names, points)) if names else points,
             "pixel_spacing_mm": list(img.pixel_spacing_mm) if img.pixel_spacing_mm else None,
             "spacing_source": img.spacing_source,
+            "uncalibrated_spacing_mm": list(img.uncalibrated_spacing_mm) if img.uncalibrated_spacing_mm else None,
+            "uncalibrated_spacing_source": img.uncalibrated_spacing_source,
             "image_shape": list(img.pixels.shape),
             "weights": source,
             "license_flags": flags,

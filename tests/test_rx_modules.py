@@ -92,7 +92,10 @@ def test_load_npy_and_resize(npy_image):
 
 def test_load_dicom_monochrome1_and_spacing(dicom_image):
     img = rx_models.load_rx_image(dicom_image.parent)  # directory input
-    assert img.pixel_spacing_mm == (0.5, 0.25) and img.spacing_source == "ImagerPixelSpacing"
+    # ImagerPixelSpacing alone is detector-plane: never treated as calibrated
+    assert img.pixel_spacing_mm is None and img.spacing_source is None
+    assert img.uncalibrated_spacing_mm == (0.5, 0.25)
+    assert img.uncalibrated_spacing_source.startswith("ImagerPixelSpacing")
     assert img.header["PatientSex"] == "F"
     # MONOCHROME1 inverted: originally bright right half becomes dark
     assert img.pixels[:, :5].mean() > img.pixels[:, 5:].mean()
@@ -181,7 +184,8 @@ def test_rx_leg_length_from_model_predict(tmp_path, npy_image):
     # 6 normalized (x, y) landmarks in LEG_LANDMARKS order; image is 64x48 px.
     coords = np.array([[0.2, 0.0], [0.2, 0.5], [0.2, 1.0], [0.8, 0.0], [0.8, 0.5], [0.8, 0.75]])
     out = run_module("rx_leg_length", npy_image, output_dir=tmp_path / "o",
-                     predict=lambda x: coords, pixel_spacing_mm=[2.0, 2.0], threshold_mm=20)
+                     predict=lambda x: coords, pixel_spacing_mm=[2.0, 2.0], threshold_mm=20,
+                     enable_model=True)
     assert out["length_right"] == 128 and out["length_left"] == 96
     assert out["shorter_side"] == "left" and out["issues"]
 
@@ -202,7 +206,7 @@ def test_rx_ped_acetabular_from_opts(npy_image):
 
 def test_landmark_module_without_any_source_explains(npy_image):
     with pytest.raises(RuntimeError, match="No weights given"):
-        run_module("rx_ped_acetabular", npy_image)
+        run_module("rx_ped_acetabular", npy_image, enable_model=True)
 
 
 def test_rx_knee_kl(npy_image, tmp_path):
@@ -212,7 +216,7 @@ def test_rx_knee_kl(npy_image, tmp_path):
         seen["shape"] = x.shape
         return np.array([0.0, 0.1, 0.2, 3.0, 0.5])
 
-    out = run_module("rx_knee_kl", npy_image, output_dir=tmp_path, predict=predict)
+    out = run_module("rx_knee_kl", npy_image, output_dir=tmp_path, predict=predict, enable_model=True)
     assert seen["shape"] == (224, 224)
     assert out["kl_grade"] == 3 and out["osteoarthritis"] and out["issues"]
     assert sum(out["kl_probabilities"].values()) == pytest.approx(1, abs=1e-3)
@@ -220,7 +224,7 @@ def test_rx_knee_kl(npy_image, tmp_path):
 
 def test_rx_tubes_lines_requires_license_opt_in(npy_image):
     with pytest.raises(rx_models.LicenseNotAcceptedError):
-        run_module("rx_tubes_lines", npy_image, predict=lambda x: np.zeros(11))
+        run_module("rx_tubes_lines", npy_image, predict=lambda x: np.zeros(11), enable_model=True)
 
 
 def test_rx_tubes_lines_flags(npy_image, tmp_path):
@@ -229,7 +233,7 @@ def test_rx_tubes_lines_flags(npy_image, tmp_path):
     logits[rx_models.RANZCR_LABELS.index("CVC - Borderline")] = 2.0
     logits[rx_models.RANZCR_LABELS.index("CVC - Normal")] = 1.0
     out = run_module("rx_tubes_lines", npy_image, output_dir=tmp_path, predict=lambda x: logits,
-                     accept_license=True)
+                     accept_license=True, enable_model=True)
     assert out["devices_detected"]["ETT"] and out["devices_detected"]["CVC"] and not out["devices_detected"]["NGT"]
     assert any(i.startswith("ETT possible malposition") for i in out["issues"])
     assert any(i.startswith("CVC borderline") for i in out["issues"])
@@ -238,7 +242,8 @@ def test_rx_tubes_lines_flags(npy_image, tmp_path):
 
 def test_rx_tubes_lines_wrong_output_size(npy_image):
     with pytest.raises(ValueError, match="expected 11"):
-        run_module("rx_tubes_lines", npy_image, predict=lambda x: np.zeros(3), accept_license=True)
+        run_module("rx_tubes_lines", npy_image, predict=lambda x: np.zeros(3), accept_license=True,
+                   enable_model=True)
 
 
 def test_rx_bone_age_with_order_sex_and_age(npy_image, tmp_path):
@@ -249,7 +254,7 @@ def test_rx_bone_age_with_order_sex_and_age(npy_image, tmp_path):
         return 150.0
 
     out = run_module("rx_bone_age", npy_image, output_dir=tmp_path, predict=predict,
-                     order={"patient_sex": "F", "age_years": 10})
+                     order={"patient_sex": "F", "age_years": 10}, enable_model=True)
     assert calls == {"dtype": np.uint8, "female": 1}
     assert out["bone_age_years"] == 12.5 and out["delta_months"] == 30
     assert out["issues"] and "advanced" in out["issues"][0]
@@ -257,7 +262,7 @@ def test_rx_bone_age_with_order_sex_and_age(npy_image, tmp_path):
 
 def test_rx_bone_age_requires_sex(npy_image):
     with pytest.raises(ValueError, match="sex"):
-        run_module("rx_bone_age", npy_image, predict=lambda *a: 100.0)
+        run_module("rx_bone_age", npy_image, predict=lambda *a: 100.0, enable_model=True)
 
 
 class _FakeBoxes:
@@ -274,14 +279,14 @@ class _FakeYolo:
 
 
 def test_rx_fracture_with_mock_yolo(npy_image, tmp_path):
-    out = run_module("rx_fracture", npy_image, output_dir=tmp_path, model=_FakeYolo())
+    out = run_module("rx_fracture", npy_image, output_dir=tmp_path, model=_FakeYolo(), enable_model=True)
     assert out["fracture_suspected"] and len(out["detections"]) == 2
     assert out["detections"][0]["label"] == "fracture" and len(out["issues"]) == 1
 
 
 def test_rx_fracture_without_weights_explains(npy_image):
     with pytest.raises(RuntimeError, match="weights"):
-        run_module("rx_fracture", npy_image)
+        run_module("rx_fracture", npy_image, enable_model=True)
 
 
 # ------------------------------------------------------------------ torch path (fake torch)
@@ -340,7 +345,7 @@ def fake_torch(monkeypatch):
 def test_torchscript_checkpoint_path(fake_torch, npy_image, tmp_path):
     ckpt = tmp_path / "kl.pt"
     ckpt.write_bytes(b"fake")
-    out = run_module("rx_knee_kl", npy_image, checkpoint=str(ckpt))
+    out = run_module("rx_knee_kl", npy_image, checkpoint=str(ckpt), enable_model=True)
     assert fake_torch["path"] == str(ckpt) and out["kl_grade"] == 0
     assert out["weights"].startswith("torchscript:")
 
@@ -354,7 +359,8 @@ def test_bone_age_hf_style_model(fake_torch, npy_image, tmp_path):
             assert x.a.shape == (1, 1, 32, 32) and female.a.tolist() == [0]
             return _FakeTensor(np.array([96.0]))
 
-    out = run_module("rx_bone_age", npy_image, output_dir=tmp_path, model=FakeBoneAge(), sex="M")
+    out = run_module("rx_bone_age", npy_image, output_dir=tmp_path, model=FakeBoneAge(), sex="M",
+                     enable_model=True)
     assert out["bone_age_months"] == 96 and out["chronological_age_months"] is None and not out["issues"]
 
 
@@ -390,3 +396,189 @@ def test_kaggle_runner_end_to_end_rx_ped_acetabular(tmp_path, dicom_image, monke
     run = json.loads((tmp_path / "out" / "manifest.json").read_text())["runs"][0]
     assert run["status"] == "ok", run.get("error")
     assert run["metadata"]["flag_left"] and not run["metadata"]["flag_right"]
+
+
+# ------------------------------------------------------------------ Codex review: fail-closed gates
+
+
+@pytest.mark.parametrize("model_id", ["rsna_bone_age", "tube_line_position", "fracture_detection_rx",
+                                      "cobb_angle_rx", "leg_length_rx", "knee_kl_rx", "ped_acetabular_rx"])
+def test_default_enabled_false_enforced_for_every_rx_entry(model_id):
+    entry = get_model(model_id)
+    assert entry["default_enabled"] is False
+    with pytest.raises(rx_models.ModelDisabledError, match="enable_model=True"):
+        rx_models.check_license(model_id, {})
+    if {"non_commercial", "gated"} & set(entry["license_flags"]):
+        with pytest.raises(rx_models.LicenseNotAcceptedError):
+            rx_models.check_license(model_id, {"enable_model": True})
+        assert rx_models.check_license(model_id, {"enable_model": True, "accept_license": True})
+    else:
+        assert rx_models.check_license(model_id, {"enable_model": True}) == entry["license_flags"]
+
+
+def test_custom_entry_blocked_end_to_end_without_enable(npy_image):
+    assert get_model("knee_kl_rx")["license_flags"] == ["custom"]
+    with pytest.raises(rx_models.ModelDisabledError):
+        run_module("rx_knee_kl", npy_image, predict=lambda x: np.zeros(5))
+
+
+def test_missing_default_enabled_is_fail_closed(monkeypatch):
+    monkeypatch.setattr(rx_models, "get_model", lambda mid: {"license_flags": ["none"]})
+    with pytest.raises(rx_models.ModelDisabledError):
+        rx_models.check_license("whatever", {})
+
+
+def test_manual_landmarks_need_no_model_enable(npy_image):
+    lm = {"triradiate_right": [10, 50], "triradiate_left": [40, 50],
+          "acetabular_roof_right": [0, 45], "acetabular_roof_left": [50, 45]}
+    assert run_module("rx_ped_acetabular", npy_image, landmarks=lm)["landmark_source"] == "opts"
+
+
+def test_catalog_bone_age_disabled_and_fracture_obligations_split():
+    bone = get_model("rsna_bone_age")
+    assert bone["default_enabled"] is False and "custom" in bone["license_flags"]
+    assert bone["hf_revision"] is None and bone["artifact_sha256"] == {}
+    obligations = get_model("fracture_detection_rx")["license_obligations"]
+    assert obligations["weights"].startswith("MIT") and "AGPL" not in obligations["weights"]
+    assert obligations["code"].startswith("AGPL-3.0") and "independent of the weights" in obligations["code"]
+
+
+# ------------------------------------------------------------------ Codex review: bone age pinning
+
+
+def _snapshot(tmp_path):
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    (snap / "modeling.py").write_text("class BoneAge: pass\n")
+    (snap / "config.json").write_text(json.dumps({"auto_map": {"AutoModel": "modeling.BoneAge"}}))
+    (snap / "model.safetensors").write_bytes(b"\x00weights")
+    (snap / "README.md").write_text("card")  # not code/weights: not required to be pinned
+    (snap / ".cache").mkdir()
+    (snap / ".cache" / "x.json").write_text("{}")  # hub metadata is ignored
+    hashes = {n: rx_models.sha256_file(snap / n) for n in ("modeling.py", "config.json", "model.safetensors")}
+    return snap, hashes
+
+
+def test_verify_snapshot_ok_and_failures(tmp_path):
+    snap, hashes = _snapshot(tmp_path)
+    assert rx_models.verify_snapshot(snap, hashes) == hashes
+    with pytest.raises(rx_models.ArtifactIntegrityError, match="no artifact_sha256"):
+        rx_models.verify_snapshot(snap, {})
+    with pytest.raises(rx_models.ArtifactIntegrityError, match="mismatch"):
+        rx_models.verify_snapshot(snap, {**hashes, "modeling.py": "0" * 64})
+    with pytest.raises(rx_models.ArtifactIntegrityError, match="missing"):
+        rx_models.verify_snapshot(snap, {**hashes, "extra.bin": "0" * 64})
+    (snap / "evil.py").write_text("import os")
+    with pytest.raises(rx_models.ArtifactIntegrityError, match="unpinned"):
+        rx_models.verify_snapshot(snap, hashes)
+
+
+def test_verify_snapshot_rejects_cross_repo_auto_map(tmp_path):
+    snap, hashes = _snapshot(tmp_path)
+    (snap / "config.json").write_text(json.dumps({"auto_map": {"AutoModel": "other/repo--modeling.X"}}))
+    hashes["config.json"] = rx_models.sha256_file(snap / "config.json")
+    with pytest.raises(rx_models.ArtifactIntegrityError, match="another repo"):
+        rx_models.verify_snapshot(snap, hashes)
+
+
+@pytest.mark.parametrize("revision", [None, "main", "v1.0", "abc123", "g" * 40])
+def test_bone_age_rejects_unpinned_revision(npy_image, revision):
+    with pytest.raises(ValueError, match="40-character commit SHA"):
+        run_module("rx_bone_age", npy_image, sex="F", revision=revision, enable_model=True)
+
+
+def test_bone_age_rejects_missing_hashes(npy_image):
+    with pytest.raises(rx_models.ArtifactIntegrityError, match="artifact_sha256"):
+        run_module("rx_bone_age", npy_image, sex="F", revision="a" * 40, enable_model=True)
+
+
+@pytest.fixture
+def fake_hub(monkeypatch, tmp_path, fake_torch):
+    snap, hashes = _snapshot(tmp_path)
+    calls = {}
+
+    def snapshot_download(repo, revision=None, local_dir=None):
+        calls["download"] = (repo, revision)
+        return str(snap)
+
+    class FakeModel:
+        def eval(self):
+            return self
+
+        def preprocess(self, img):
+            return img[:8, :8]
+
+        def __call__(self, x, female):
+            return _FakeTensor(np.array([120.0]))
+
+    class AutoModel:
+        @staticmethod
+        def from_pretrained(path, **kw):
+            calls["load"] = (path, kw)
+            return FakeModel()
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", types.SimpleNamespace(snapshot_download=snapshot_download))
+    monkeypatch.setitem(sys.modules, "transformers", types.SimpleNamespace(AutoModel=AutoModel))
+    return snap, hashes, calls
+
+
+def test_bone_age_pinned_and_verified_load(npy_image, tmp_path, fake_hub):
+    snap, hashes, calls = fake_hub
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    out = run_module("rx_bone_age", npy_image, output_dir=tmp_path / "o", sex="F", revision=sha,
+                     artifact_sha256=hashes, enable_model=True)
+    assert calls["download"] == ("ianpan/bone-age", sha)
+    path, kw = calls["load"]
+    assert path == str(snap) and kw == {"trust_remote_code": True, "local_files_only": True}
+    assert out["bone_age_months"] == 120 and out["weights"] == f"hf:ianpan/bone-age@{sha}"
+
+
+def test_bone_age_tampered_snapshot_never_loaded(npy_image, fake_hub):
+    snap, hashes, calls = fake_hub
+    (snap / "modeling.py").write_text("import os; os.system('x')\n")
+    with pytest.raises(rx_models.ArtifactIntegrityError, match="mismatch"):
+        run_module("rx_bone_age", npy_image, sex="F", revision="b" * 40, artifact_sha256=hashes,
+                   enable_model=True)
+    assert "load" not in calls
+
+
+# ------------------------------------------------------------------ Codex review: spacing calibration
+
+
+def _ds(**kw):
+    return types.SimpleNamespace(**kw)
+
+
+def test_spacing_classification():
+    cal = rx_models._spacing(_ds(PixelSpacing=[0.2, 0.2], PixelSpacingCalibrationType="GEOMETRY"))
+    assert cal["calibrated"] == (0.2, 0.2) and "GEOMETRY" in cal["calibrated_source"]
+    plain = rx_models._spacing(_ds(PixelSpacing=[0.2, 0.2], ImagerPixelSpacing=[0.2, 0.2]))
+    assert plain["calibrated"] is None and plain["uncalibrated"] == (0.2, 0.2)
+    imager = _ds(ImagerPixelSpacing=[0.24, 0.24], EstimatedRadiographicMagnificationFactor=1.2)
+    assert rx_models._spacing(imager)["calibrated"] is None
+    est = rx_models._spacing(imager, accept_estimated_magnification=True)
+    assert est["calibrated"] == pytest.approx((0.2, 0.2))
+    assert rx_models._spacing(_ds(ImagerPixelSpacing=[0, 0.1]))["uncalibrated"] is None
+
+
+def test_leg_length_imager_spacing_only_is_not_assessable(dicom_image):
+    lm = {"femoral_head_right": [2, 0], "ankle_right": [2, 19], "femoral_head_left": [8, 0], "ankle_left": [8, 5]}
+    (dicom_image.parent / "landmarks.json").write_text(json.dumps({"landmarks": lm}))
+    out = run_module("rx_leg_length", dicom_image.parent, threshold_mm=1)
+    assert out["assessment"] == "not_assessable" and out["flag"] is False and out["unit"] == "px"
+    assert "ImagerPixelSpacing" in out["not_assessable_reason"]
+    assert out["uncalibrated_spacing_mm"] == [0.5, 0.25] and out["pixel_spacing_mm"] is None
+    assert not any("discrepancy" in i and "mm (" in i for i in out["issues"])
+
+
+def test_leg_length_explicit_calibrated_spacing_is_assessed(dicom_image):
+    lm = {"femoral_head_right": [2, 0], "ankle_right": [2, 19], "femoral_head_left": [8, 0], "ankle_left": [8, 5]}
+    out = run_module("rx_leg_length", dicom_image.parent, landmarks=lm, pixel_spacing_mm=[2.0, 2.0])
+    assert out["assessment"] == "assessed" and out["flag"] and out["discrepancy"] == 28
+    assert out["spacing_source"] == "explicit calibrated spacing"
+
+
+def test_leg_length_model_path_uses_only_calibrated_header(dicom_image):
+    coords = np.array([[0.2, 0.0], [0.2, 0.5], [0.2, 1.0], [0.8, 0.0], [0.8, 0.5], [0.8, 0.5]])
+    out = run_module("rx_leg_length", dicom_image.parent, predict=lambda x: coords, enable_model=True)
+    assert out["assessment"] == "not_assessable" and out["pixel_spacing_mm"] is None

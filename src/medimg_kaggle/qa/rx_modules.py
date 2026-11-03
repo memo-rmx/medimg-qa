@@ -131,18 +131,30 @@ def find_landmark_sidecar(study_path: Path) -> Path | None:
     return next((c for c in candidates if c.exists()), None)
 
 
-def _header_spacing(study_path: Path) -> tuple[list[float] | None, str | None]:
+def _header_spacing(study_path: Path, accept_estimated_magnification: bool) -> dict[str, Any]:
     try:
-        img = rx_models.load_rx_image(study_path)
+        img = rx_models.load_rx_image(study_path, accept_estimated_magnification)
     except Exception:  # noqa: BLE001 - spacing is optional for sidecar-based runs
-        return None, None
-    return (list(img.pixel_spacing_mm) if img.pixel_spacing_mm else None), img.spacing_source
+        return {}
+    return {
+        "pixel_spacing_mm": list(img.pixel_spacing_mm) if img.pixel_spacing_mm else None,
+        "spacing_source": img.spacing_source,
+        "uncalibrated_spacing_mm": list(img.uncalibrated_spacing_mm) if img.uncalibrated_spacing_mm else None,
+        "uncalibrated_spacing_source": img.uncalibrated_spacing_source,
+    }
 
 
 def _landmarks(model_id: str, study_path: Path, output_dir: Path, names: list[str] | None,
-               opts: dict[str, Any]) -> tuple[Any, list[float] | None, str]:
-    """Return ``(landmarks, pixel_spacing_mm, source)``."""
-    spacing = opts.pop("pixel_spacing_mm", None)
+               opts: dict[str, Any]) -> tuple[Any, dict[str, Any], str]:
+    """Return ``(landmarks, spacing_info, source)``.
+
+    ``spacing_info["pixel_spacing_mm"]`` is set only for a *calibrated*
+    patient-plane spacing: explicit ``pixel_spacing_mm`` (opts or sidecar,
+    declared calibrated by the caller, e.g. from a calibration marker) or a
+    DICOM spacing that :func:`rx_models._spacing` accepts as calibrated.
+    """
+    explicit = opts.pop("pixel_spacing_mm", None)
+    accept_mag = bool(opts.get("accept_estimated_magnification"))
     if opts.get("landmarks") is not None:
         data, source = {"landmarks": opts.pop("landmarks")}, "opts"
     else:
@@ -152,11 +164,16 @@ def _landmarks(model_id: str, study_path: Path, output_dir: Path, names: list[st
         else:
             res = rx_models.LandmarkAdapter(model_id).run(study_path, output_dir, names=names, **opts)
             data, source = res.metadata, res.metadata["weights"]
-    if spacing is None:
-        spacing = data.get("pixel_spacing_mm")
-    if spacing is None and not source.startswith(("torchscript", "in-memory", "predict")):
-        spacing, _ = _header_spacing(study_path)
-    return data.get("landmarks", data.get("vertebrae")), spacing, source
+    if explicit is None and source.startswith("sidecar"):
+        explicit = data.get("pixel_spacing_mm")  # annotator-declared calibrated spacing
+    if explicit is not None:
+        info = {"pixel_spacing_mm": [float(v) for v in explicit], "spacing_source": "explicit calibrated spacing"}
+    elif "image_shape" in data:  # model output already carries the header classification
+        info = {k: data.get(k) for k in ("pixel_spacing_mm", "spacing_source", "uncalibrated_spacing_mm",
+                                          "uncalibrated_spacing_source")}
+    else:
+        info = _header_spacing(study_path, accept_mag)
+    return data.get("landmarks", data.get("vertebrae")), info, source
 
 
 def run_cobb(study_path: Path, **opts: Any) -> dict[str, Any]:
@@ -168,7 +185,7 @@ def run_cobb(study_path: Path, **opts: Any) -> dict[str, Any]:
     if "landmarks" not in opts and "vertebrae" in opts:
         opts["landmarks"] = opts.pop("vertebrae")
     names = [f"v{v}_{c}" for v in range(n_vertebrae) for c in ("tl", "tr", "bl", "br")]
-    lm, _spacing, source = _landmarks("cobb_angle_rx", study_path, output_dir, None, opts)
+    lm, _spacing_info, source = _landmarks("cobb_angle_rx", study_path, output_dir, None, opts)
     if isinstance(lm, dict):  # named model output -> ordered corner list
         lm = [lm[n] for n in names]
     if lm and not isinstance(lm[0][0], (list, tuple)):  # flat list of 4N points
@@ -187,7 +204,8 @@ def run_leg_length(study_path: Path, **opts: Any) -> dict[str, Any]:
     opts.pop("order", None)
     output_dir = _output_dir(opts, "rx_leg_length")
     threshold = float(opts.pop("threshold_mm", 20.0))
-    lm, spacing, source = _landmarks("leg_length_rx", study_path, output_dir, geo.LEG_LANDMARKS, opts)
+    lm, info, source = _landmarks("leg_length_rx", study_path, output_dir, geo.LEG_LANDMARKS, opts)
+    spacing = info.get("pixel_spacing_mm")
     result = geo.leg_length(lm, spacing, threshold)
     issues = []
     if result["flag"]:
@@ -195,9 +213,17 @@ def run_leg_length(study_path: Path, **opts: Any) -> dict[str, Any]:
             f"leg length discrepancy {result['discrepancy']} mm ({result['shorter_side']} shorter, "
             f"threshold {threshold:.0f} mm)"
         )
-    if not spacing:
-        issues.append("no pixel spacing: lengths reported in pixels, discrepancy not assessed")
-    result.update({"pixel_spacing_mm": spacing, "landmark_source": source, "issues": issues})
+    if spacing:
+        result["assessment"] = "assessed"
+    else:
+        result["assessment"] = "not_assessable"
+        why = (f"only uncalibrated spacing ({info['uncalibrated_spacing_source']})"
+               if info.get("uncalibrated_spacing_mm") else "no pixel spacing")
+        result["not_assessable_reason"] = (
+            f"{why}: no valid patient-plane calibration, lengths in pixels and mm threshold not applied"
+        )
+        issues.append(f"not_assessable: {result['not_assessable_reason']}")
+    result.update({**info, "landmark_source": source, "issues": issues})
     return _finish("rx_leg_length", output_dir, result)
 
 
@@ -205,7 +231,7 @@ def run_ped_acetabular(study_path: Path, **opts: Any) -> dict[str, Any]:
     opts.pop("order", None)
     output_dir = _output_dir(opts, "rx_ped_acetabular")
     threshold = float(opts.pop("threshold_deg", 30.0))
-    lm, _spacing, source = _landmarks("ped_acetabular_rx", study_path, output_dir, geo.HIP_LANDMARKS, opts)
+    lm, _spacing_info, source = _landmarks("ped_acetabular_rx", study_path, output_dir, geo.HIP_LANDMARKS, opts)
     result = geo.acetabular_index(lm, threshold)
     issues = [
         f"{side} acetabular index {result[f'acetabular_index_{side}_deg']}° > {threshold:.0f}° (possible dysplasia)"
