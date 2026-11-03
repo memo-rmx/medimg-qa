@@ -93,7 +93,9 @@ pip install -e ".[mcp]"
 6. Dentro del kernel, `runner.py` recorre `/kaggle/input/<dataset>` buscando
    archivos `*.nii.gz`/`*.nii` y carpetas DICOM, corre el adaptador del
    modelo sobre cada uno, y escribe las salidas más un `manifest.json` en
-   `/kaggle/working/outputs`.
+   `/kaggle/working/outputs`. Cada caso se identifica con un seudónimo
+   `file-<HMAC>` (también nombre de su carpeta de salida) y los errores se
+   exportan saneados, sin rutas ni traceback (ver `docs/contrato_comun.md`).
 
 ### Modelos sin adaptador real todavía
 

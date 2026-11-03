@@ -12,15 +12,16 @@ Un estudio que se compara con otro lleva un bloque `identity` que solo contiene 
 {"identity": {"patient_pseudo_id": "pt-3f9a…", "study_pseudo_id": "st-81c2…"}}
 ```
 
-`contract.check_same_subject(actual, previo)` aplica estas reglas; `common_prior_comparison` lo llama siempre:
+`contract.check_same_subject(actual, previo)` aplica estas reglas; `common_prior_comparison` lo llama siempre. Solo se compara lo que se puede **probar**: ambos lados deben traer `patient_pseudo_id` (igual) y `study_pseudo_id` (distinto). Cualquier otro caso se rechaza:
 
 | Situación | Resultado |
 |---|---|
 | `patient_pseudo_id` distinto entre actual y previo | **rechazo**: `IdentityError` |
 | mismo `study_pseudo_id` en ambos (el "previo" es el mismo estudio) | **rechazo**: `IdentityError` |
 | un identificador con forma de UID DICOM en claro (`1.2.840…`) | **rechazo**: `IdentityError` (no está pseudonimizado) |
-| falta `patient_pseudo_id` en alguno de los dos | se compara, pero `identity.status = "unverified"` y se añade un aviso a `issues` |
-| mismo `patient_pseudo_id` y estudios distintos | `identity.status = "verified"` |
+| falta `patient_pseudo_id` en el actual o en el previo | **rechazo**: `IdentityError` (no se puede comprobar que sea el mismo paciente) |
+| falta `study_pseudo_id` en el actual o en el previo | **rechazo**: `IdentityError` (no se puede comprobar que sean estudios distintos) |
+| mismo `patient_pseudo_id` y `study_pseudo_id` distintos, ambos presentes | se compara con `identity.status = "verified"` (único estado posible) |
 
 El bloque `identity` que devuelve `common_technical_qa` se puede pasar directamente a `common_prior_comparison`.
 
@@ -32,6 +33,14 @@ Ningún módulo exporta en claro StudyInstanceUID, SeriesInstanceUID, SOPInstanc
 - Clave: la variable de entorno `MEDIMG_PSEUDO_KEY`. Con ella, los seudónimos son estables entre ejecuciones (necesario para enlazar estudio actual y previo). Sin ella se usa una clave efímera por proceso: los seudónimos son coherentes dentro de una ejecución pero no se pueden enlazar entre ejecuciones. El resultado indica el modo en `pseudonymization.key` (`env` o `ephemeral`).
 - La clave es un secreto: **nunca** se guarda en el repositorio.
 - Los textos de `issues` no citan identificadores.
+
+### Manifest del runner de Kaggle
+
+`kaggle/runner_template.py` aplica lo mismo al `manifest.json`:
+
+- Cada caso se identifica con `contract.case_pseudo_id(ruta relativa al dataset)` (`file-<HMAC>`). Ese valor va en `runs[].input` y es también el nombre de la carpeta de salida del caso (`runs[].output_dir`). Nunca se exportan la ruta original, el nombre de la carpeta ni el del archivo.
+- Los errores se exportan solo como tipo de excepción + mensaje saneado (`runs[].error_type` y `runs[].error = "Tipo: mensaje"`); **no** se exporta el traceback. `contract.scrub_text` reemplaza en el mensaje la ruta del input (absoluta o relativa), sus componentes y stems (`<input>`), el directorio del dataset (`<dataset>`), cualquier otra ruta absoluta (`<path>`) y cualquier token con forma de UID (`<uid>`).
+- Los resultados (`metadata`, `output_path`) pasan por `contract.scrub_obj` para ocultar rutas del input.
 
 ## 3. Licencias de pesos (bloqueo real)
 

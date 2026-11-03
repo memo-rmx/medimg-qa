@@ -20,11 +20,12 @@ Study format (dict, or a path to a JSON file holding it)::
       "measurements": {"liver_cm3": 1500.0}  # optional, name -> number
     }
 
-Identity contract (:mod:`medimg_kaggle.qa.contract`): studies of different
-patients, or a prior that is the same study, are rejected with
-``IdentityError``; ids shaped like raw DICOM UIDs are rejected as not
-pseudonymized; a missing patient id on either side yields
-``identity.status == "unverified"`` plus an issue.
+Identity contract (:mod:`medimg_kaggle.qa.contract`): both studies must
+carry ``identity.patient_pseudo_id`` (equal) and ``identity.study_pseudo_id``
+(different); otherwise - a missing id on either side, different patients, a
+prior that is the same study, or ids shaped like raw DICOM UIDs (not
+pseudonymized) - the comparison is rejected with ``IdentityError``. A
+successful comparison always reports ``identity.status == "verified"``.
 
 Findings are matched by ``id`` first, then by ``label`` + ``location``, then
 (when both have ``centroid_mm``) by nearest centroid of the same label within
@@ -173,14 +174,8 @@ def compare(
         raise TypeError(f"unknown threshold option(s): {sorted(unknown)}")
     th = {**DEFAULTS, **{k: float(v) for k, v in thresholds.items()}}
     cur, pri = load_study(current), load_study(prior)
-    identity = check_same_subject(cur, pri)  # raises IdentityError on different patients
+    identity = check_same_subject(cur, pri)  # raises IdentityError unless provably verified
     issues: list[str] = []
-    if identity["status"] == "unverified":
-        issues.append(
-            "identity unverified: patient_pseudo_id missing in "
-            + " and ".join(identity["missing_patient_id"])
-            + "; cannot confirm current and prior are the same patient"
-        )
 
     cur_date, pri_date = _parse_date(cur.get("study_date")), _parse_date(pri.get("study_date"))
     interval_days = (cur_date - pri_date).days if cur_date and pri_date else None

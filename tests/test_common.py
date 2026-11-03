@@ -68,7 +68,8 @@ def test_prior_comparison_classifies_findings():
 
 
 def test_prior_comparison_consistency_issues_and_thresholds():
-    r = prior_comparison.compare({"study_date": "20240101", "modality": "MR"}, {"study_date": "2024-06-01", "modality": "CT"})
+    r = prior_comparison.compare({"identity": CURRENT["identity"], "study_date": "20240101", "modality": "MR"},
+                                 {"identity": PRIOR["identity"], "study_date": "2024-06-01", "modality": "CT"})
     assert any("after the current" in i for i in r["issues"])
     assert any("modality differs" in i for i in r["issues"])
     loose = prior_comparison.compare(CURRENT, PRIOR, size_rel_threshold=0.9)
@@ -248,15 +249,31 @@ def test_compare_rejects_same_study_and_raw_uids():
 
 
 @pytest.mark.parametrize("cur,pri,missing", [
-    (_study(None, "st-1"), _study("pt-aaa", "st-2"), ["current"]),
-    (_study("pt-aaa"), _study(), ["prior"]),
-    ({}, {}, ["current", "prior"]),
+    (_study(None, "st-1"), _study("pt-aaa", "st-2"), "current.patient_pseudo_id"),   # no patient in current
+    (_study("pt-aaa", "st-1"), _study(None, "st-2"), "prior.patient_pseudo_id"),     # no patient in prior
+    (_study("pt-aaa"), _study("pt-aaa", "st-2"), "current.study_pseudo_id"),         # no study in current
+    (_study("pt-aaa", "st-1"), _study("pt-aaa"), "prior.study_pseudo_id"),           # no study in prior
+    ({}, {}, "current.patient_pseudo_id"),
 ])
-def test_compare_missing_identity_is_unverified(cur, pri, missing):
-    r = prior_comparison.compare(cur, pri)
-    assert r["identity"]["status"] == "unverified"
-    assert r["identity"]["missing_patient_id"] == missing
-    assert any("identity unverified" in i for i in r["issues"])
+def test_compare_missing_identity_is_rejected(cur, pri, missing):
+    with pytest.raises(IdentityError, match="identity incomplete") as ei:
+        prior_comparison.compare(cur, pri)
+    assert missing in str(ei.value)
+    with pytest.raises(IdentityError):
+        contract.check_same_subject(cur, pri)
+
+
+def test_check_same_subject_rejections_and_verified():
+    with pytest.raises(IdentityError, match="same study"):
+        contract.check_same_subject(_study("pt-aaa", "st-1"), _study("pt-aaa", "st-1"))
+    with pytest.raises(IdentityError, match="different patients"):
+        contract.check_same_subject(_study("pt-aaa", "st-1"), _study("pt-bbb", "st-2"))
+    with pytest.raises(IdentityError, match="raw DICOM UID"):
+        contract.check_same_subject(_study("1.2.840.10008.5.1", "st-1"), _study("pt-aaa", "st-2"))
+    ok = contract.check_same_subject(_study("pt-aaa", "st-2"), _study("pt-aaa", "st-1"))
+    assert ok == {"status": "verified", "patient_pseudo_id": "pt-aaa",
+                  "current_study_pseudo_id": "st-2", "prior_study_pseudo_id": "st-1"}
+    assert prior_comparison.compare(_study("pt-aaa", "st-2"), _study("pt-aaa", "st-1"))["identity"]["status"] == "verified"
 
 
 def test_runner_records_identity_rejection(tmp_path, monkeypatch):
@@ -448,3 +465,64 @@ def test_pseudonymize_helpers():
     a = contract.pseudonymize("1.2.3", "st")
     assert a.startswith("st-") and a == contract.pseudonymize("1.2.3", "st") != contract.pseudonymize("1.2.3", "se")
     assert contract.looks_like_raw_uid("1.2.840.10008") and not contract.looks_like_raw_uid("st-abc")
+
+
+# --- 7) manifest export: pseudonymized case ids and scrubbed errors
+def test_case_pseudo_id_and_scrub_text(monkeypatch):
+    monkeypatch.setenv("MEDIMG_PSEUDO_KEY", "test-key-synthetic")
+    cid = contract.case_pseudo_id(Path("SYNTH-PATIENT-42_case") / "IM0001.dcm")
+    assert cid.startswith("file-") and "SYNTH" not in cid and "IM0001" not in cid
+    assert cid == contract.case_pseudo_id("SYNTH-PATIENT-42_case/IM0001.dcm")  # stable, posix-normalized
+
+    ds = Path("/kaggle/input/ds")
+    inp = ds / "SYNTH-PATIENT-42_case" / "IM0001.dcm"
+    hide = contract.input_replacements(inp, ds)
+    msg = (f"cannot read {inp} (SYNTH-PATIENT-42_case/IM0001.dcm, stem IM0001) in {ds}; "
+           "uid 1.2.826.0.1.3680043.99.1; see /usr/lib/python3/site.py and C:\\data\\x.dcm; size 3.5")
+    out = contract.scrub_text(msg, hide)
+    for raw in ("/kaggle", "SYNTH-PATIENT-42", "IM0001", "1.2.826", "/usr/lib", "C:\\data"):
+        assert raw not in out, (raw, out)
+    assert "<input>" in out and "<uid>" in out and "<path>" in out and "size 3.5" in out
+    # Structured results: paths hidden, bare stems left alone.
+    meta = contract.scrub_obj({"src": str(inp), "label": "IM0001"},
+                              contract.input_replacements(inp, ds, stems=False))
+    assert meta == {"src": "<input>", "label": "IM0001"}
+    err = contract.describe_exception(FileNotFoundError(f"input not found: {inp}"), hide)
+    assert err == {"type": "FileNotFoundError", "message": "input not found: <input>"}
+
+
+def test_runner_manifest_has_no_original_names_or_paths(tmp_path, monkeypatch):
+    """main() with a fake adapter that fails quoting the input path: nothing original reaches the manifest."""
+    monkeypatch.setenv("MEDIMG_PSEUDO_KEY", "test-key-synthetic")
+    ds = tmp_path / "input" / "ds"
+    names = [("SYNTH-PATIENT-42_case", "scan_secret.nii.gz"), ("SYNTH-PATIENT-43_case", "scan_ok.nii.gz")]
+    for folder, fname in names:
+        (ds / folder).mkdir(parents=True)
+        (ds / folder / fname).write_bytes(b"synthetic")
+
+    from medimg_kaggle import adapters
+    from medimg_kaggle.adapters.base import RunResult
+
+    class FakeAdapter:
+        def run(self, input_path, output_dir):
+            if "secret" in input_path.name:
+                raise RuntimeError(f"cannot open {input_path} (case {input_path.parent.name}, uid 1.2.826.0.1.99.7)")
+            output_dir.mkdir(parents=True, exist_ok=True)
+            return RunResult(output_path=output_dir / "seg.nii.gz", metadata={"input": str(input_path), "n": 1})
+
+    monkeypatch.setattr(adapters, "get_adapter", lambda model_id: FakeAdapter())
+    r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODEL_ID="totalsegmentator")
+    assert r.main() == 3  # one ok, one error
+    text = (tmp_path / "out" / "manifest.json").read_text()
+    man = json.loads(text)
+    for raw in (str(tmp_path / "input"), "input/ds", "SYNTH-PATIENT", "scan_secret", "scan_ok", "1.2.826", "Traceback"):
+        assert raw not in text, raw
+    assert all(run["input"].startswith("file-") for run in man["runs"])
+    assert {Path(run["output_dir"]).name for run in man["runs"]} == {run["input"] for run in man["runs"]}
+    assert sorted(p.name for p in (tmp_path / "out").iterdir() if p.is_dir()) == sorted(
+        run["input"] for run in man["runs"] if run["status"] == "ok")
+    err = next(run for run in man["runs"] if run["status"] == "error")
+    assert err["error_type"] == "RuntimeError" and "traceback" not in err
+    assert err["error"].startswith("RuntimeError: cannot open <input>") and "<uid>" in err["error"]
+    ok = next(run for run in man["runs"] if run["status"] == "ok")
+    assert ok["metadata"] == {"input": "<input>", "n": 1}
