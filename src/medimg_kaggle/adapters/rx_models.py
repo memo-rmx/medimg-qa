@@ -4,14 +4,16 @@ Every heavy dependency (torch, transformers, ultralytics, pydicom, PIL) is
 imported lazily, so this module imports fine in a bare environment and the
 test-suite can exercise it with mocks and synthetic arrays only.
 
-Model sources and weight licenses live in ``models/catalog/rx.yaml``. The
-license gate (:func:`check_license`) uses the same option names and semantics
-as the common contract (``qa/license_audit.ensure_model_allowed``): entries
-with ``default_enabled: false`` need their id in ``enable_models``, weights
-flagged ``non_commercial`` / ``gated`` need ``allow_non_commercial`` /
-``allow_gated``. Each option falls back to its environment variable when not
-given (``MEDIMG_ENABLE_MODELS``, ``MEDIMG_ALLOW_NON_COMMERCIAL``,
-``MEDIMG_ALLOW_GATED``).
+Model sources and weight licenses live in ``models/catalog/rx.yaml``. There is
+ONE license policy, the common one (``qa/license_audit.ensure_model_allowed``):
+entries with ``default_enabled: false`` need their id in ``enable_models``,
+weights flagged ``non_commercial`` / ``gated`` need ``allow_non_commercial`` /
+``allow_gated``; each option falls back to ``MEDIMG_ENABLE_MODELS`` /
+``MEDIMG_ALLOW_NON_COMMERCIAL`` / ``MEDIMG_ALLOW_GATED`` when not given. The
+RX modules declare ``license_gate: on_use`` (models/modules.yaml), so the gate
+runs here, right before catalog weights are loaded (``checkpoint=``,
+``weights=``, Hugging Face download), and not when no catalog model is used
+(``predict=``/``model=`` injected, or manual/sidecar landmarks).
 
 Results never contain local paths: loaded weights are reported as
 ``<format>:<catalog id>:sha256-<16 hex>`` (see :func:`weights_id`).
@@ -44,7 +46,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -53,73 +54,33 @@ from typing import Any, Callable, Sequence
 from ..catalog import get_model
 from .base import Adapter, RunResult
 
-RESTRICTED_FLAGS = {"non_commercial", "gated"}
-_TRUE = {"1", "true", "yes", "on"}
+from ..qa.license_audit import RESTRICTED_FLAGS, LicenseError, ensure_model_allowed
+
+#: Backward-compatible aliases: there is no RX-specific gate any more.
+LicenseNotAcceptedError = LicenseError
+ModelDisabledError = LicenseError
 
 # --------------------------------------------------------------------------
-# License gate (same option names/semantics as qa/license_audit in the common contract)
+# License gate: delegates to the common contract (qa/license_audit)
 # --------------------------------------------------------------------------
 
-
-class LicenseError(PermissionError):
-    """Raised when a model may not run under the license gate."""
-
-
-class LicenseNotAcceptedError(LicenseError):
-    """Raised when restricted (non-commercial/gated) weights are used without opt-in."""
-
-
-class ModelDisabledError(LicenseError):
-    """Raised when a ``default_enabled: false`` entry runs without being listed in ``enable_models``."""
-
-
-def _env_true(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in _TRUE
-
-
-def _id_set(value: Any) -> set[str]:
-    if isinstance(value, str):
-        value = value.split(",")
-    return {str(x).strip() for x in value if str(x).strip()}
+def license_flags(model_id: str) -> list[str]:
+    """Catalog license flags of ``model_id`` (informative; does not gate)."""
+    return list(get_model(model_id).get("license_flags") or [])
 
 
 def check_license(model_id: str, opts: dict[str, Any]) -> list[str]:
-    """Return the catalog license flags; raise :class:`LicenseError` unless the model may run.
+    """Apply the common gate (:func:`ensure_model_allowed`) to ``model_id``; return its flags.
 
-    * ``default_enabled`` false (or missing: fail-closed for RX) -> ``model_id``
-      must be in ``enable_models`` (list of ids; default ``MEDIMG_ENABLE_MODELS``).
-    * ``non_commercial`` -> ``allow_non_commercial`` (default ``MEDIMG_ALLOW_NON_COMMERCIAL``).
-    * ``gated`` -> ``allow_gated`` (default ``MEDIMG_ALLOW_GATED``), after accepting the upstream terms.
-
-    An option passed explicitly (not ``None``) overrides its environment variable.
+    Call it only at the point where the catalog weights are actually loaded.
+    Options absent from ``opts`` fall back to their environment variables.
     """
-    entry = get_model(model_id)
-    flags = list(entry.get("license_flags") or [])
     enable = opts.get("enable_models")
-    enabled = _id_set(enable) if enable is not None else _id_set(os.environ.get("MEDIMG_ENABLE_MODELS", ""))
-    allow_nc = opts.get("allow_non_commercial")
-    allow_nc = _env_true("MEDIMG_ALLOW_NON_COMMERCIAL") if allow_nc is None else bool(allow_nc)
-    allow_gated = opts.get("allow_gated")
-    allow_gated = _env_true("MEDIMG_ALLOW_GATED") if allow_gated is None else bool(allow_gated)
-    sources = entry.get("license_source") or "the catalog entry"
-    if entry.get("default_enabled") is not True and model_id not in enabled:
-        raise ModelDisabledError(
-            f"{model_id!r} is default_enabled: false in models/catalog/rx.yaml (license_flags={flags}; "
-            f"weights license: {entry.get('license_weights', 'unknown')}). Review {sources} and pass "
-            f"enable_models=[{model_id!r}] (or MEDIMG_ENABLE_MODELS={model_id}) to run it."
-        )
-    blocked = []
-    if "non_commercial" in flags and not allow_nc:
-        blocked.append("non_commercial (allow_non_commercial=True / MEDIMG_ALLOW_NON_COMMERCIAL=1)")
-    if "gated" in flags and not allow_gated:
-        blocked.append("gated (accept the upstream terms, then allow_gated=True / MEDIMG_ALLOW_GATED=1)")
-    if blocked:
-        raise LicenseNotAcceptedError(
-            f"Weights for {model_id!r} are restricted in models/catalog/rx.yaml "
-            f"({entry.get('license_weights', 'unknown')}) and disabled by default. Review the terms "
-            f"({sources}) and opt in: " + "; ".join(blocked) + "."
-        )
-    return flags
+    if isinstance(enable, str):
+        enable = [x.strip() for x in enable.split(",") if x.strip()]
+    ensure_model_allowed(model_id, allow_non_commercial=opts.get("allow_non_commercial"),
+                         allow_gated=opts.get("allow_gated"), enable_models=enable)
+    return license_flags(model_id)
 
 
 def weights_id(kind: str, model_id: str, path: Path | str | None = None) -> str:
@@ -403,6 +364,7 @@ def build_predictor(model_id: str, opts: dict[str, Any]) -> tuple[Callable[[Any]
                 f"(or model=/predict=). Candidate upstream weights: {entry.get('weights_source', 'unknown')}. "
                 f"Check their license first: {entry.get('license_weights', 'unknown')}."
             )
+        check_license(model_id, opts)  # gate before touching the weights
         model = load_torchscript(checkpoint, device)
         source = weights_id("torchscript", model_id, checkpoint)
     elif hasattr(model, "to"):
@@ -473,7 +435,7 @@ class TubesLinesAdapter(Adapter):
     model_id = "tube_line_position"
 
     def run(self, input_path: Path, output_dir: Path, **opts: Any) -> RunResult:
-        flags = check_license(self.model_id, opts)
+        flags = license_flags(self.model_id)
         img = load_rx_image(input_path)
         predict, source = build_predictor(self.model_id, opts)
         labels = list(opts.get("labels") or RANZCR_LABELS)
@@ -499,7 +461,7 @@ class KneeKLAdapter(Adapter):
     def run(self, input_path: Path, output_dir: Path, **opts: Any) -> RunResult:
         import numpy as np
 
-        flags = check_license(self.model_id, opts)
+        flags = license_flags(self.model_id)
         img = load_rx_image(input_path)
         predict, source = build_predictor(self.model_id, opts)
         raw = predict(prepare_input(img, opts.get("input_size", 224))).reshape(-1)
@@ -612,6 +574,7 @@ class BoneAgeAdapter(Adapter):
                 f"no artifact_sha256 for {repo}@{revision}: pin the sha256 of every file of the audited snapshot "
                 "(opts artifact_sha256= or catalog artifact_sha256)"
             )
+        check_license(self.model_id, opts)  # gate before downloading/loading anything
         try:
             from huggingface_hub import snapshot_download
             from transformers import AutoModel
@@ -629,7 +592,7 @@ class BoneAgeAdapter(Adapter):
     def run(self, input_path: Path, output_dir: Path, **opts: Any) -> RunResult:
         import numpy as np
 
-        flags = check_license(self.model_id, opts)
+        flags = license_flags(self.model_id)
         img = load_rx_image(input_path)
         sex = (opts.get("sex") or img.header.get("PatientSex") or "").strip().upper()[:1]
         if sex not in {"F", "M"}:
@@ -681,6 +644,8 @@ class FractureYoloAdapter(Adapter):
         if opts.get("model") is not None:
             return opts["model"], "in-memory model"
         weights = opts.get("weights")
+        if weights or (opts.get("hf_repo") and opts.get("hf_filename")):
+            check_license(self.model_id, opts)  # gate before downloading/loading the weights
         if not weights and opts.get("hf_repo") and opts.get("hf_filename"):
             from huggingface_hub import hf_hub_download
 
@@ -702,7 +667,7 @@ class FractureYoloAdapter(Adapter):
     def run(self, input_path: Path, output_dir: Path, **opts: Any) -> RunResult:
         import numpy as np
 
-        flags = check_license(self.model_id, opts)
+        flags = license_flags(self.model_id)
         img = load_rx_image(input_path)
         model, source = self._load(opts)
         rgb = np.repeat((normalize01(img.pixels) * 255.0).astype(np.uint8)[..., None], 3, axis=-1)
@@ -768,7 +733,7 @@ class LandmarkAdapter(Adapter):
         self.model_id = model_id
 
     def run(self, input_path: Path, output_dir: Path, **opts: Any) -> RunResult:
-        flags = check_license(self.model_id, opts)
+        flags = license_flags(self.model_id)
         img = load_rx_image(input_path, bool(opts.get("accept_estimated_magnification")))
         size = opts.get("input_size", 512)
         hw = (size, size) if isinstance(size, int) else (int(size[0]), int(size[1]))

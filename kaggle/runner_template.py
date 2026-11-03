@@ -8,6 +8,15 @@ variables, so it stays a normal, importable/testable Python module.
 On Kaggle, it reads every NIfTI file and DICOM directory under
 /kaggle/input/<DATASET_SLUG>, runs the configured model adapter on each, and
 writes outputs plus a manifest.json under /kaggle/working/outputs.
+
+Common contract (docs/contrato_comun.md): the manifest never carries original
+file/folder names or paths. Each case is identified by
+``contract.case_pseudo_id(<path relative to the dataset>)`` (``file-<hmac>``),
+which is also the name of its output folder (``output_dir`` is relative to the
+outputs root). Module/adapter results go through the allowlist in
+``medimg_kaggle.qa.export`` (unauthorized fields dropped or ``<redacted>``,
+counted in ``redacted_fields``; output paths relative to the case folder), and
+errors are exported only as exception type + scrubbed message (no traceback).
 """
 
 from __future__ import annotations
@@ -15,7 +24,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import traceback
 from pathlib import Path
 
 # --- filled in by `medimg-kaggle generate-job` ---
@@ -24,6 +32,11 @@ DATASET_SLUG = os.environ.get("MEDIMG_DATASET", "REPLACE_WITH_DATASET_SLUG")
 # If set, run a QA module (models/modules.yaml) instead of a raw model adapter,
 # routing inputs by DICOM Modality and skipping mismatches.
 MODULE_ID = os.environ.get("MEDIMG_MODULE_ID", "")
+# License opt-ins (common contract). Empty = refuse non_commercial / gated /
+# default_enabled:false models. Set via generate-job --allow-* / --enable-model.
+ALLOW_NON_COMMERCIAL = os.environ.get("MEDIMG_ALLOW_NON_COMMERCIAL", "")
+ALLOW_GATED = os.environ.get("MEDIMG_ALLOW_GATED", "")
+ENABLE_MODELS = os.environ.get("MEDIMG_ENABLE_MODELS", "")
 # ---------------------------------------------------
 
 # Upstream inference deps installed at kernel start (needs enable_internet).
@@ -77,13 +90,56 @@ def input_modality(path: Path) -> str | None:
         return None
 
 
+def _truthy(value: str) -> bool:
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def license_gate() -> str | None:
+    """Apply the license gate to the configured module/model. Returns the refusal text, or None."""
+    from medimg_kaggle.qa.license_audit import LicenseError, ensure_model_allowed, ensure_module_allowed
+
+    opts = {
+        "allow_non_commercial": _truthy(ALLOW_NON_COMMERCIAL),
+        "allow_gated": _truthy(ALLOW_GATED),
+        "enable_models": [m.strip() for m in ENABLE_MODELS.split(",") if m.strip()],
+    }
+    try:
+        if MODULE_ID:
+            from medimg_kaggle.modules import get_module, license_gate_mode
+
+            module = get_module(MODULE_ID)
+            if license_gate_mode(module) == "on_use":
+                # e.g. RX P2: whether a catalog model runs depends on each case
+                # (manual/sidecar landmarks need none), so the module applies the
+                # same gate per case at the point of use; a refused case is
+                # recorded as status "blocked_by_license".
+                return None
+            ensure_module_allowed(module, **opts)
+        else:
+            ensure_model_allowed(MODEL_ID, **opts)
+    except LicenseError as exc:
+        return str(exc)
+    return None
+
+
 def main() -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    # License gate first: a blocked model must not even get its deps installed.
+    refusal = license_gate()
+    if refusal:
+        KAGGLE_OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
+        manifest = {"model_id": MODEL_ID, "module_id": MODULE_ID or None, "dataset": DATASET_SLUG,
+                    "status": "blocked_by_license", "reason": refusal, "runs": []}
+        (KAGGLE_OUTPUT_ROOT / "manifest.json").write_text(json.dumps(manifest, indent=2))
+        print(f"license gate refused this job: {refusal}", file=sys.stderr)
+        return 4  # 4 = blocked by the license gate
     reqs = PIP_REQUIREMENTS.get(MODULE_ID or MODEL_ID, [])
     if reqs and os.environ.get("MEDIMG_SKIP_PIP") != "1":
         import subprocess
         subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", *reqs])
     from medimg_kaggle.adapters import get_adapter
+    from medimg_kaggle.qa import contract, export
+    from medimg_kaggle.qa.license_audit import LicenseError
 
     dataset_dir = KAGGLE_INPUT_ROOT / DATASET_SLUG
     if not dataset_dir.exists():
@@ -101,6 +157,10 @@ def main() -> int:
 
     if MODULE_ID == "common_report_qa":
         inputs = sorted(p for p in dataset_dir.rglob("*.txt") if not p.name.endswith(".order.txt"))
+    elif MODULE_ID == "common_prior_comparison":
+        # Current-study JSON files; the prior comes from a <stem>.prior.json sidecar.
+        inputs = sorted(p for p in dataset_dir.rglob("*.json")
+                        if not p.name.endswith((".prior.json", ".order.json")))
     else:
         inputs = find_inputs(dataset_dir)
     print(f"found {len(inputs)} input(s) under {dataset_dir}")
@@ -108,9 +168,14 @@ def main() -> int:
     manifest = {"model_id": MODEL_ID, "module_id": MODULE_ID or None, "dataset": DATASET_SLUG, "runs": []}
     for input_path in inputs:
         rel = input_path.relative_to(dataset_dir)
-        case_id = "__".join(rel.parts).removesuffix(".gz").removesuffix(".nii") or "root"
+        # Pseudonymized case id: neither the manifest nor the output folder
+        # names carry the original file/folder names.
+        case_id = contract.case_pseudo_id(rel)
         case_output_dir = KAGGLE_OUTPUT_ROOT / case_id
-        entry = {"input": str(input_path), "output_dir": str(case_output_dir)}
+        hide = contract.input_replacements(input_path, dataset_dir)  # for free text (errors)
+        hide_paths = contract.input_replacements(input_path, dataset_dir, stems=False)  # for results
+        # output_dir is relative to the outputs root (== case_id): no file-system paths in the manifest.
+        entry = {"input": case_id, "output_dir": case_id}
         try:
             if MODULE_ID:
                 dom = domain_for_modality(input_modality(input_path))
@@ -123,18 +188,36 @@ def main() -> int:
                 sidecar = input_path.parent / (input_path.name.split(".")[0] + ".order.json")
                 order = json.loads(sidecar.read_text()) if sidecar.exists() else None
                 entry["order_provided"] = order is not None
-                entry["metadata"] = run_module(MODULE_ID, input_path, output_dir=case_output_dir, order=order)
+                result = run_module(
+                    MODULE_ID, input_path, output_dir=case_output_dir, order=order,
+                    allow_non_commercial=_truthy(ALLOW_NON_COMMERCIAL), allow_gated=_truthy(ALLOW_GATED),
+                    enable_models=[m.strip() for m in ENABLE_MODELS.split(",") if m.strip()],
+                )
+                # Allowlist: only fields declared in export.MODULE_SCHEMAS survive.
+                entry["metadata"], redacted = export.export_structured(
+                    result, export.schema_for(module_id=MODULE_ID),
+                    output_dir=case_output_dir, replacements=hide_paths)
+                entry["redacted_fields"] = redacted
                 entry["status"] = "ok"
             else:
                 result = adapter.run(input_path, case_output_dir)
                 entry["status"] = "ok"
-                entry["output_path"] = str(result.output_path)
-                entry["metadata"] = result.metadata
+                entry["output_path"], redacted_path = export.export_output_path(
+                    result.output_path, case_output_dir, hide_paths)
+                entry["metadata"], redacted = export.export_structured(
+                    result.metadata, export.schema_for(model_id=MODEL_ID),
+                    output_dir=case_output_dir, replacements=hide_paths)
+                entry["redacted_fields"] = redacted + redacted_path
         except Exception as exc:  # noqa: BLE001 - record and continue to next case
-            entry["status"] = "error"
-            entry["error"] = f"{type(exc).__name__}: {exc}"
-            entry["traceback"] = traceback.format_exc()
-            print(f"error processing {input_path}: {exc}", file=sys.stderr)
+            # Only the exception type + a scrubbed message leave the kernel:
+            # no traceback, no input paths/names, no file-system paths, no UIDs.
+            entry.pop("metadata", None)
+            entry.pop("output_path", None)
+            entry.pop("redacted_fields", None)
+            entry.update(contract.error_fields(exc, hide))
+            if isinstance(exc, LicenseError):  # license_gate: on_use modules refuse per case
+                entry["status"] = "blocked_by_license"
+            print(f"error processing {case_id}: {entry['error']}", file=sys.stderr)
         manifest["runs"].append(entry)
 
     manifest_path = KAGGLE_OUTPUT_ROOT / "manifest.json"
@@ -142,6 +225,8 @@ def main() -> int:
     print(f"wrote {manifest_path}")
     ok = sum(r["status"] == "ok" for r in manifest["runs"])
     considered = sum(r["status"] != "skipped" for r in manifest["runs"])
+    if considered and all(r["status"] == "blocked_by_license" for r in manifest["runs"] if r["status"] != "skipped"):
+        return 4  # every case refused by the (on_use) license gate
     if not inputs or ok == 0:
         return 2  # nothing processed: make the kernel fail visibly
     return 0 if ok == considered else 3  # 3 = partial success

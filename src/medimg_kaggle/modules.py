@@ -78,7 +78,24 @@ def _run_rx_chest(study_path: Path, **opts: Any) -> dict[str, Any]:
 def _run_common_technical_qa(study_path: Path, **opts: Any) -> dict[str, Any]:
     from .qa import technical_qa
 
-    return technical_qa.run(study_path, order=opts.get("order"))
+    return technical_qa.run(study_path, order=opts.get("order"), max_files=opts.get("max_files"))
+
+
+def _run_common_prior_comparison(study_path: Path, **opts: Any) -> dict[str, Any]:
+    from .qa import prior_comparison
+
+    thresholds = {k: v for k, v in opts.items() if k in prior_comparison.DEFAULTS}
+    return prior_comparison.run(study_path, prior=opts.get("prior"), **thresholds)
+
+
+def _run_common_license_audit(study_path: Path | None = None, **opts: Any) -> dict[str, Any]:
+    """Audit the whole catalog; ``study_path`` may point to a catalog dir (else the default)."""
+    from .qa import license_audit
+
+    catalog = opts.get("catalog_path")
+    if catalog is None and study_path is not None and Path(study_path).exists():
+        catalog = study_path
+    return license_audit.run(catalog)
 
 
 def _run_common_report_qa(study_path: Path, **opts: Any) -> dict[str, Any]:
@@ -101,6 +118,8 @@ _IMPLEMENTATIONS: dict[str, Callable[..., dict[str, Any]]] = {
     "rx_chest": _run_rx_chest,
     "common_technical_qa": _run_common_technical_qa,
     "common_report_qa": _run_common_report_qa,
+    "common_prior_comparison": _run_common_prior_comparison,
+    "common_license_audit": _run_common_license_audit,
 }
 # RX P2 modules live in qa/rx_modules.py (heavy deps imported lazily there).
 from .qa.rx_modules import RX_IMPLEMENTATIONS  # noqa: E402
@@ -108,12 +127,19 @@ from .qa.rx_modules import RX_IMPLEMENTATIONS  # noqa: E402
 _IMPLEMENTATIONS.update(RX_IMPLEMENTATIONS)
 
 
+#: Keyword options consumed by the license gate (never forwarded to modules).
+LICENSE_OPT_KEYS = ("allow_non_commercial", "allow_gated", "enable_models")
+
+
 def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str, Any]:
     """Run a QA module by id.
 
     ``study_path`` is a NIfTI/DICOM path for image-based modules, or a text
     file path for ``common_report_qa``. Raises ModuleError for unknown ids,
-    NotImplementedError for cataloged-but-unimplemented (stub) modules.
+    NotImplementedError for cataloged-but-unimplemented (stub) modules and
+    ``qa.license_audit.LicenseError`` when a model the module depends on is
+    blocked by the license gate (pass ``allow_non_commercial`` /
+    ``allow_gated`` / ``enable_models`` to opt in explicitly).
     """
     entry = get_module(module_id)  # raises ModuleError if unknown
     impl = _IMPLEMENTATIONS.get(module_id)
@@ -125,7 +151,30 @@ def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str,
             f"TODO: implement it using candidate models: {', '.join(models) if models else 'n/a'}\n"
             f"See models/modules.yaml and models/catalog/ for details."
         )
+    # Common contract: license gate BEFORE touching any model. Raises
+    # LicenseError for non_commercial / gated / default_enabled:false models
+    # unless explicitly opted in (kwargs or MEDIMG_ALLOW_* / MEDIMG_ENABLE_MODELS).
+    from .qa.license_audit import ensure_module_allowed
+
+    #
+    # Modules declaring ``license_gate: on_use`` in models/modules.yaml (RX P2)
+    # apply the SAME gate (license_audit.ensure_model_allowed) themselves, only
+    # to the model actually used for inference (no inference -> no check, e.g.
+    # manual/sidecar landmarks or an injected model): the options are then
+    # forwarded to the module instead of being consumed here.
+    license_opts = {k: opts.pop(k) for k in LICENSE_OPT_KEYS if k in opts}
+    if license_gate_mode(entry) == "on_use":
+        return impl(Path(study_path), **opts, **license_opts)
+    ensure_module_allowed(entry, **license_opts)
     return impl(Path(study_path), **opts)
+
+
+def license_gate_mode(entry: dict[str, Any]) -> str:
+    """``"upfront"`` (default: every declared model checked before running) or ``"on_use"``."""
+    mode = str(entry.get("license_gate") or "upfront").strip().lower()
+    if mode not in {"upfront", "on_use"}:
+        raise ModuleError(f"module {entry.get('id')!r}: unknown license_gate {mode!r} (upfront | on_use)")
+    return mode
 
 
 def registered_implementations() -> list[str]:
@@ -140,4 +189,6 @@ __all__ = [
     "get_module",
     "run_module",
     "registered_implementations",
+    "LICENSE_OPT_KEYS",
+    "license_gate_mode",
 ]

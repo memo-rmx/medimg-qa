@@ -59,8 +59,9 @@ models:
   # rx_leg_length, rx_knee_kl, rx_ped_acetabular). Adapters:
   # src/medimg_kaggle/adapters/rx_models.py; modules: src/medimg_kaggle/qa/rx_modules.py.
   # Extra fields: license_source (URL backing license_weights), license_verified
-  # (how it was checked), default_enabled (fail-closed gate enforced by
-  # adapters.rx_models.check_license: false or missing = refuses to run unless
+  # (how it was checked), default_enabled (common gate qa/license_audit,
+  # applied by the RX modules at the point of use; the RX entries below set it
+  # explicitly to false = refuses to load their weights unless
   # the id is in enable_models / MEDIMG_ENABLE_MODELS; non_commercial/gated
   # additionally need allow_non_commercial / allow_gated or
   # MEDIMG_ALLOW_NON_COMMERCIAL / MEDIMG_ALLOW_GATED), license_obligations

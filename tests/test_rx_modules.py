@@ -8,6 +8,8 @@ import math
 import sys
 import types
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -233,9 +235,11 @@ def test_rx_knee_kl(npy_image, tmp_path):
     assert sum(out["kl_probabilities"].values()) == pytest.approx(1, abs=1e-3)
 
 
-def test_rx_tubes_lines_requires_license_opt_in(npy_image):
-    with pytest.raises(rx_models.LicenseNotAcceptedError):
-        run_module("rx_tubes_lines", npy_image, predict=lambda x: np.zeros(11), enable_models=RX_MODEL_IDS)
+def test_rx_tubes_lines_requires_license_opt_in(npy_image, tmp_path):
+    ckpt = tmp_path / "ranzcr.pt"
+    ckpt.write_bytes(b"synthetic")
+    with pytest.raises(rx_models.LicenseNotAcceptedError, match="non_commercial"):
+        run_module("rx_tubes_lines", npy_image, checkpoint=str(ckpt), enable_models=RX_MODEL_IDS)
 
 
 def test_rx_tubes_lines_flags(npy_image, tmp_path):
@@ -430,16 +434,39 @@ def test_default_enabled_false_enforced_for_every_rx_entry(model_id):
         assert rx_models.check_license(model_id, {"enable_models": [model_id]}) == entry["license_flags"]
 
 
-def test_custom_entry_blocked_end_to_end_without_enable(npy_image):
+def test_custom_entry_blocked_end_to_end_without_enable(npy_image, tmp_path):
     assert get_model("knee_kl_rx")["license_flags"] == ["custom"]
+    ckpt = tmp_path / "kl.pt"
+    ckpt.write_bytes(b"synthetic")
     with pytest.raises(rx_models.ModelDisabledError):
-        run_module("rx_knee_kl", npy_image, predict=lambda x: np.zeros(5))
+        run_module("rx_knee_kl", npy_image, checkpoint=str(ckpt))
 
 
-def test_missing_default_enabled_is_fail_closed(monkeypatch):
-    monkeypatch.setattr(rx_models, "get_model", lambda mid: {"license_flags": ["none"]})
-    with pytest.raises(rx_models.ModelDisabledError):
-        rx_models.check_license("whatever", {})
+def test_missing_default_enabled_follows_license_audit(monkeypatch):
+    """One policy: a missing default_enabled is treated exactly as license_audit does."""
+    from medimg_kaggle import catalog
+    from medimg_kaggle.qa import license_audit
+
+    entry = {"id": "x", "license_flags": ["custom"]}
+    monkeypatch.setattr(catalog, "get_model", lambda mid, path=None: entry)
+    monkeypatch.setattr(rx_models, "get_model", lambda mid, path=None: entry)
+    assert license_audit.ensure_model_allowed("x")["default_enabled"] is True
+    assert rx_models.check_license("x", {}) == ["custom"]
+    entry["license_flags"] = ["non_commercial"]
+    with pytest.raises(license_audit.LicenseError):
+        license_audit.ensure_model_allowed("x")
+    with pytest.raises(license_audit.LicenseError):
+        rx_models.check_license("x", {})
+
+
+def test_rx_catalog_entries_declare_default_enabled_false_explicitly():
+    import yaml
+    from pathlib import Path
+
+    raw = yaml.safe_load((Path(__file__).resolve().parents[1] / "models" / "catalog" / "rx.yaml").read_text())
+    by_id = {e["id"]: e for e in raw["models"]}
+    for mid in RX_MODEL_IDS:
+        assert by_id[mid].get("default_enabled") is False, mid
 
 
 def test_manual_landmarks_need_no_model_enable(npy_image):
@@ -632,8 +659,11 @@ def test_allow_non_commercial_env_var(monkeypatch, value):
 
 
 def test_allow_gated_kwarg_and_env(monkeypatch):
-    monkeypatch.setattr(rx_models, "get_model",
-                        lambda mid: {"license_flags": ["gated"], "default_enabled": False})
+    from medimg_kaggle import catalog
+
+    entry = {"id": "g", "license_flags": ["gated"], "default_enabled": False}
+    monkeypatch.setattr(catalog, "get_model", lambda mid, path=None: entry)
+    monkeypatch.setattr(rx_models, "get_model", lambda mid, path=None: entry)
     with pytest.raises(rx_models.LicenseNotAcceptedError, match="allow_gated"):
         rx_models.check_license("g", {"enable_models": ["g"], "allow_non_commercial": True})
     assert rx_models.check_license("g", {"enable_models": ["g"], "allow_gated": True}) == ["gated"]
@@ -649,13 +679,19 @@ def test_old_option_names_no_longer_enable(npy_image, monkeypatch):
         rx_models.check_license("tube_line_position", {"enable_models": ["tube_line_position"],
                                                        "accept_license": True})
     monkeypatch.setenv("MEDIMG_ENABLE_MODEL", "knee_kl_rx")  # old-style singular name: ignored
+    ckpt = npy_image.parent / "kl.pt"
+    ckpt.write_bytes(b"synthetic")
     with pytest.raises(rx_models.ModelDisabledError):
-        run_module("rx_knee_kl", npy_image, predict=lambda x: np.zeros(5), enable_model=True)
+        run_module("rx_knee_kl", npy_image, checkpoint=str(ckpt), enable_model=True, accept_license=True)
 
 
-def test_run_module_enabled_via_env(npy_image, tmp_path, monkeypatch):
+def test_run_module_enabled_via_env(fake_torch, npy_image, tmp_path, monkeypatch):
+    ckpt = tmp_path / "kl.pt"
+    ckpt.write_bytes(b"synthetic")
+    with pytest.raises(rx_models.ModelDisabledError):
+        run_module("rx_knee_kl", npy_image, output_dir=tmp_path / "o", checkpoint=str(ckpt))
     monkeypatch.setenv("MEDIMG_ENABLE_MODELS", "knee_kl_rx")
-    out = run_module("rx_knee_kl", npy_image, output_dir=tmp_path, predict=lambda x: np.array([5.0, 0, 0, 0, 0]))
+    out = run_module("rx_knee_kl", npy_image, output_dir=tmp_path / "o", checkpoint=str(ckpt))
     assert out["kl_grade"] == 0
 
 
@@ -757,3 +793,232 @@ def test_error_messages_have_no_paths(fake_torch, tmp_path):
     with pytest.raises(rx_models.ArtifactIntegrityError) as e3:
         rx_models.verify_snapshot(snap, {"model.safetensors": "0" * 64})
     assert "Doe_Jane" not in str(e3.value)
+
+
+# ------------------------------------------------------------------ Codex review 3: one policy, gate on use
+
+
+def test_rx_gate_is_license_audit():
+    from medimg_kaggle.qa import license_audit
+
+    assert rx_models.LicenseError is license_audit.LicenseError
+    assert rx_models.ModelDisabledError is license_audit.LicenseError
+    assert rx_models.LicenseNotAcceptedError is license_audit.LicenseError
+
+
+def test_rx_modules_declare_license_gate_on_use():
+    from medimg_kaggle.modules import license_gate_mode
+
+    for mid in RX_MODULES:
+        assert license_gate_mode(get_module(mid)) == "on_use", mid
+    assert license_gate_mode(get_module("rx_chest")) == "upfront"
+    assert license_gate_mode({"id": "x"}) == "upfront"
+    from medimg_kaggle.modules import ModuleError
+
+    with pytest.raises(ModuleError):
+        license_gate_mode({"id": "x", "license_gate": "later"})
+
+
+def test_run_module_forwards_license_opts_to_on_use_module(fake_torch, npy_image, tmp_path):
+    """Regression: run_module used to pop the options, so the RX gate never saw them."""
+    import torch
+
+    class M:
+        def eval(self):
+            return self
+
+        def __call__(self, t):
+            return _FakeTensor(np.zeros((1, 11)))
+
+    torch.jit = types.SimpleNamespace(load=lambda path, map_location=None: M())
+    ckpt = tmp_path / "ranzcr.pt"
+    ckpt.write_bytes(b"synthetic")
+    with pytest.raises(rx_models.ModelDisabledError, match="default_enabled"):
+        run_module("rx_tubes_lines", npy_image, output_dir=tmp_path / "o", checkpoint=str(ckpt))
+    with pytest.raises(rx_models.LicenseNotAcceptedError, match="non_commercial"):
+        run_module("rx_tubes_lines", npy_image, output_dir=tmp_path / "o", checkpoint=str(ckpt),
+                   enable_models=["tube_line_position"])
+    out = run_module("rx_tubes_lines", npy_image, output_dir=tmp_path / "o", checkpoint=str(ckpt),
+                     enable_models=["tube_line_position"], allow_non_commercial=True, allow_gated=False)
+    assert out["weights"].startswith("torchscript:tube_line_position:sha256-")
+    assert "non_commercial" in out["license_flags"]
+
+
+def test_run_module_on_use_env_vars(fake_torch, npy_image, tmp_path, monkeypatch):
+    import torch
+
+    class M:
+        def eval(self):
+            return self
+
+        def __call__(self, t):
+            return _FakeTensor(np.zeros((1, 11)))
+
+    torch.jit = types.SimpleNamespace(load=lambda path, map_location=None: M())
+    ckpt = tmp_path / "ranzcr.pt"
+    ckpt.write_bytes(b"synthetic")
+    monkeypatch.setenv("MEDIMG_ENABLE_MODELS", "tube_line_position")
+    with pytest.raises(rx_models.LicenseNotAcceptedError):
+        run_module("rx_tubes_lines", npy_image, output_dir=tmp_path / "o", checkpoint=str(ckpt))
+    monkeypatch.setenv("MEDIMG_ALLOW_NON_COMMERCIAL", "true")
+    out = run_module("rx_tubes_lines", npy_image, output_dir=tmp_path / "o", checkpoint=str(ckpt))
+    assert out["weights"].startswith("torchscript:tube_line_position:sha256-")
+
+
+def test_no_inference_needs_no_license(tmp_path, npy_image):
+    """Sidecar/manual landmarks or an injected model: the catalog weights are not used, no gate."""
+    lm = {"triradiate_right": [3, 10], "triradiate_left": [7, 10],
+          "acetabular_roof_right": [0, 9], "acetabular_roof_left": [10, 7]}
+    (tmp_path / "case1.landmarks.json").write_text(json.dumps({"landmarks": lm}))
+    assert run_module("rx_ped_acetabular", npy_image, output_dir=tmp_path / "o")["landmark_source"] == "sidecar"
+    assert run_module("rx_ped_acetabular", npy_image, landmarks=lm)["landmark_source"] == "opts"
+    # injected model / predict callable: not the catalog weights
+    out = run_module("rx_knee_kl", npy_image, output_dir=tmp_path / "k", predict=lambda x: np.array([5.0, 0, 0, 0, 0]))
+    assert out["weights"] == "predict-callable"
+    out = run_module("rx_tubes_lines", npy_image, output_dir=tmp_path / "t", predict=lambda x: np.zeros(11))
+    assert out["weights"] == "predict-callable"
+
+
+def test_hf_bone_age_gated_before_download(npy_image, monkeypatch):
+    called = []
+    hub = types.ModuleType("huggingface_hub")
+    hub.snapshot_download = lambda *a, **k: called.append(1)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    with pytest.raises(rx_models.ModelDisabledError):
+        run_module("rx_bone_age", npy_image, sex="F", revision="a" * 40, artifact_sha256={"x.py": "0" * 64})
+    assert not called
+
+
+def test_yolo_gated_before_loading(npy_image, tmp_path, monkeypatch):
+    loaded = []
+    fake = types.ModuleType("ultralytics")
+    fake.YOLO = lambda path: loaded.append(path)
+    monkeypatch.setitem(sys.modules, "ultralytics", fake)
+    w = tmp_path / "w.pt"
+    w.write_bytes(b"synthetic")
+    with pytest.raises(rx_models.ModelDisabledError):
+        run_module("rx_fracture", npy_image, weights=str(w))
+    assert not loaded
+
+
+def test_runner_on_use_module_skips_upfront_gate_and_marks_blocked_cases(tmp_path, dicom_image, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    from medimg_kaggle import modules
+    from medimg_kaggle.qa.license_audit import LicenseError
+
+    root = Path(__file__).resolve().parents[1]
+    ds = tmp_path / "input" / "ds"
+    ds.parent.mkdir(parents=True)
+    dicom_image.parent.rename(ds)
+    monkeypatch.setenv("MEDIMG_MODULE_ID", "rx_knee_kl")
+    monkeypatch.setenv("MEDIMG_DATASET", "ds")
+    monkeypatch.setenv("MEDIMG_SKIP_PIP", "1")
+    spec = importlib.util.spec_from_file_location("runner_rx_gate", root / "kaggle" / "runner_template.py")
+    r = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(r)
+    r.KAGGLE_INPUT_ROOT = tmp_path / "input"
+    r.KAGGLE_OUTPUT_ROOT = tmp_path / "out"
+    assert r.license_gate() is None  # on_use: not refused up front (default_enabled false otherwise blocks)
+
+    def refuse(*a, **k):
+        raise LicenseError("model 'knee_kl_rx' is blocked by default")
+
+    monkeypatch.setattr(modules, "run_module", refuse)
+    assert r.main() == 4
+    run = json.loads((tmp_path / "out" / "manifest.json").read_text())["runs"][0]
+    assert run["status"] == "blocked_by_license" and run["error_type"] == "LicenseError"
+
+
+def test_runner_upfront_gate_unchanged_for_raw_rx_model(tmp_path, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.setenv("MEDIMG_MODULE_ID", "")
+    monkeypatch.setenv("MEDIMG_MODEL_ID", "knee_kl_rx")
+    monkeypatch.setenv("MEDIMG_DATASET", "ds")
+    spec = importlib.util.spec_from_file_location("runner_rx_raw", root / "kaggle" / "runner_template.py")
+    r = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(r)
+    r.KAGGLE_OUTPUT_ROOT = tmp_path / "out"
+    assert r.main() == 4  # blocked before installing any dependency
+    assert json.loads((tmp_path / "out" / "manifest.json").read_text())["status"] == "blocked_by_license"
+
+
+# ------------------------------------------------------------------ export allowlist
+
+
+def _export(module_id, out, output_dir, replacements=None):
+    from medimg_kaggle.qa import export
+
+    return export.export_structured(out, export.schema_for(module_id=module_id), output_dir=output_dir,
+                                    replacements=replacements)
+
+
+def _all_rx_outputs(tmp_path, npy_image, fake_torch):
+    outs = {}
+    logits = np.full(11, -5.0)
+    logits[0] = 3.0
+    outs["rx_tubes_lines"] = run_module("rx_tubes_lines", npy_image, output_dir=tmp_path / "t", predict=lambda x: logits)
+    outs["rx_fracture"] = run_module("rx_fracture", npy_image, output_dir=tmp_path / "f", model=_FakeYolo())
+    outs["rx_bone_age"] = run_module("rx_bone_age", npy_image, output_dir=tmp_path / "b", predict=lambda *a: 100.0,
+                                     sex="F", age_years=10)
+    ckpt = tmp_path / "kl.pt"
+    ckpt.write_bytes(b"synthetic")
+    outs["rx_knee_kl"] = run_module("rx_knee_kl", npy_image, output_dir=tmp_path / "k", checkpoint=str(ckpt),
+                                    enable_models=["knee_kl_rx"])
+    verts = [_vertebra(100, 30 * i, t) for i, t in enumerate([0, 10, 20, 10, 0, -15, 0])]
+    outs["rx_cobb"] = run_module("rx_cobb", npy_image, output_dir=tmp_path / "c", landmarks=verts)
+    lm = {"femoral_head_right": [0, 0], "knee_right": [0, 5], "ankle_right": [0, 10],
+          "femoral_head_left": [5, 0], "knee_left": [5, 5], "ankle_left": [5, 9]}
+    outs["rx_leg_length"] = run_module("rx_leg_length", npy_image, output_dir=tmp_path / "l", landmarks=lm)
+    outs["rx_leg_length_mm"] = run_module("rx_leg_length", npy_image, output_dir=tmp_path / "l2", landmarks=lm,
+                                          pixel_spacing_mm=[0.5, 0.5])
+    hip = {"triradiate_right": [10, 50], "triradiate_left": [40, 50],
+           "acetabular_roof_right": [0, 40], "acetabular_roof_left": [50, 48]}
+    outs["rx_ped_acetabular"] = run_module("rx_ped_acetabular", npy_image, output_dir=tmp_path / "p", landmarks=hip)
+    return outs
+
+
+def test_every_rx_module_output_passes_allowlist(tmp_path, npy_image, fake_torch):
+    from medimg_kaggle.qa import export
+
+    for key, out in _all_rx_outputs(tmp_path, npy_image, fake_torch).items():
+        mid = key.removesuffix("_mm")
+        assert mid in export.MODULE_SCHEMAS, mid
+        out_dir = Path(out["output_path"]).parent
+        clean, redacted = _export(mid, out, out_dir)
+        assert redacted == 0, (key, clean)
+        assert clean["output_path"] == f"{mid}.json"
+        assert export.REDACTED not in json.dumps(clean)
+
+
+def test_rx_allowlist_redacts_injected_path_and_uid(tmp_path, npy_image, fake_torch):
+    outs = _all_rx_outputs(tmp_path, npy_image, fake_torch)
+    out = dict(outs["rx_knee_kl"])
+    out["weights"] = "torchscript:/home/x/Doe_Jane/kl.pt"
+    out["landmark_path"] = "/kaggle/input/ds/Doe_Jane.npy"
+    out["issues"] = ["seen 1.2.840.113619.2.55.3.604688119.971.1"]
+    clean, redacted = _export("rx_knee_kl", out, Path(out["output_path"]).parent)
+    dumped = json.dumps(clean)
+    assert redacted >= 2 and "Doe_Jane" not in dumped and "1.2.840.113619" not in dumped
+    cobb = dict(outs["rx_cobb"], landmark_source="sidecar:Doe_Jane.landmarks.json", output_path="/etc/passwd")
+    clean, redacted = _export("rx_cobb", cobb, Path(outs["rx_cobb"]["output_path"]).parent)
+    assert redacted == 2 and "Doe_Jane" not in json.dumps(clean) and "passwd" not in json.dumps(clean)
+
+
+def test_rx_adapter_schemas_declared_and_pass(tmp_path, npy_image):
+    from medimg_kaggle.qa import export
+
+    for mid in RX_MODEL_IDS:
+        assert mid in export.ADAPTER_SCHEMAS, mid
+    res = get_adapter("knee_kl_rx").run(npy_image, tmp_path, predict=lambda x: np.array([0, 0, 5.0, 0, 0]))
+    clean, redacted = export.export_structured(res.metadata, export.schema_for(model_id="knee_kl_rx"),
+                                               output_dir=tmp_path)
+    assert redacted == 0 and clean["kl_grade"] == 2
+    res = get_adapter("leg_length_rx").run(npy_image, tmp_path, predict=lambda x: np.array([[0.1, 0.2]] * 6))
+    clean, redacted = export.export_structured(res.metadata, export.schema_for(model_id="leg_length_rx"),
+                                               output_dir=tmp_path)
+    assert redacted == 0 and len(clean["landmarks"]) == 6
