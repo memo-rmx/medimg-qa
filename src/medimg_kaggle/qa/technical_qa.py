@@ -16,7 +16,7 @@ def _find_dicom_file(study_path: Path) -> Path:
             continue
         try:
             pydicom.dcmread(str(candidate), stop_before_pixels=True)
-        except Exception:
+        except pydicom.errors.InvalidDicomError:
             continue
         return candidate
     raise FileNotFoundError(f"no readable DICOM file found under {study_path}")

@@ -82,8 +82,10 @@ def test_rx_chest_with_mocked_xrv(tmp_path, monkeypatch):
                                          XRayCenterCrop=lambda: (lambda x: x),
                                          XRayResizer=lambda n: (lambda x: x))
 
+    from typing import ClassVar
+
     class Model:
-        pathologies = ["Pneumothorax", "Effusion"]
+        pathologies: ClassVar[list[str]] = ["Pneumothorax", "Effusion"]
         def __call__(self, x): return [T(np.array([0.9, 0.1]))]
 
     monkeypatch.setitem(sys.modules, "torch", fake_torch)

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-
 from medimg_kaggle.cli import main
 
 

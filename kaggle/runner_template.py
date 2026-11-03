@@ -47,10 +47,9 @@ def find_inputs(dataset_dir: Path) -> list[Path]:
     for path in sorted(dataset_dir.rglob("*")):
         if path.is_file() and path.name.endswith(NIFTI_SUFFIXES):
             inputs.append(path)
-        elif path.is_file() and path.suffix.lower() == ".dcm":
-            if path.parent not in seen_dicom_dirs:
-                seen_dicom_dirs.add(path.parent)
-                inputs.append(path.parent)
+        elif path.is_file() and path.suffix.lower() == ".dcm" and path.parent not in seen_dicom_dirs:
+            seen_dicom_dirs.add(path.parent)
+            inputs.append(path.parent)
     return inputs
 
 

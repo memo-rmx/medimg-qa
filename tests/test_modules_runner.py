@@ -1,5 +1,5 @@
-import json
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -50,7 +50,7 @@ def test_generate_job_with_module(tmp_path):
 
 
 def test_runner_routes_by_modality(tmp_path, monkeypatch):
-    pydicom = pytest.importorskip("pydicom")
+    pytest.importorskip("pydicom")
     from pydicom.dataset import FileDataset, FileMetaDataset
     from pydicom.uid import ExplicitVRLittleEndian
 

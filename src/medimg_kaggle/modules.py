@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import yaml
 
@@ -131,9 +132,9 @@ def registered_implementations() -> list[str]:
 
 __all__ = [
     "ModuleError",
-    "load_modules",
-    "list_modules",
     "get_module",
-    "run_module",
+    "list_modules",
+    "load_modules",
     "registered_implementations",
+    "run_module",
 ]
