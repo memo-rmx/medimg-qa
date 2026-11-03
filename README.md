@@ -140,16 +140,17 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
 - Catálogo por modalidad: `models/catalog/{tc,rm,rx,mg,eco,common}.yaml` (las 21 entradas de MedMLX + nuevas; lo no verificado figura como `unknown`).
 - Registro de módulos: `models/modules.yaml` (prioridad P1: TC, RX tórax, QA técnico y de informes; P2: RM, MG y resto de RX; P3: ECO).
 - Implementados: `tc_organ_volumes` (TotalSegmentator + volúmenes), `rx_chest` (TorchXRayVision), `common_technical_qa` (cabeceras DICOM vs orden: modalidad, región, lateralidad, descripción de serie), `common_report_qa` (reglas sobre texto desidentificado en español: lateralidad derecho/izquierdo, hallazgos críticos sin constancia de comunicación, pregunta clínica respondida; gancho LLM desactivado por defecto).
+- TC (`src/medimg_kaggle/qa/tc/`, `pip install -e ".[tc]"`): `tc_lung_nodules` (TotalSegmentator `lung_nodules` o bundle MONAI `lung_nodule_ct_detection`; seguimiento vs. estudio previo con `prior_nodules`/`prior_path`, crecimiento y tiempo de duplicación), `tc_critical` (hemorragia intraparenquimatosa con `cerebral_bleed`; neumotórax y TEP por heurísticas de UH sobre máscaras TotalSegmentator, **no validadas**), `tc_cac` (Agatston sobre TC sin contraste; región cardíaca aproximada por defecto, `coronary_arteries` con licencia solo bajo petición explícita), `tc_bmd` (UH trabecular de L1, umbrales de Pickhardt 2013). Por defecto solo se usan subtareas Apache-2.0 de TotalSegmentator.
 - Kaggle: `medimg-kaggle generate-job --module rx_chest --dataset usuario/ds --out jobs/x`; el runner enruta por `Modality` DICOM (CT→tc, MR→rm, CR/DX→rx, MG→mg, US→eco) y marca como `skipped` lo que no corresponde.
 - CLI: `medimg-kaggle list-modules`. MCP: `list_modules`, `run_qa(module, study, dry_run=True)`.
 
 | Módulo | Modalidad | Prioridad | Estado | Modelos |
 |---|---|---|---|---|
 | `tc_organ_volumes` | tc | P1 | implemented | totalsegmentator |
-| `tc_lung_nodules` | tc | P1 | stub | lung-nodule |
-| `tc_critical` | tc | P1 | stub | rsna_ich, rsna_pe, rsna_pneumothorax |
-| `tc_cac` | tc | P1 | stub | coronary_calcium |
-| `tc_bmd` | tc | P1 | stub | opportunistic_bmd |
+| `tc_lung_nodules` | tc | P1 | implemented | totalsegmentator, lung-nodule |
+| `tc_critical` | tc | P1 | implemented | totalsegmentator |
+| `tc_cac` | tc | P1 | implemented | totalsegmentator, coronary_calcium |
+| `tc_bmd` | tc | P1 | implemented | totalsegmentator, opportunistic_bmd |
 | `rx_chest` | rx | P1 | implemented | torchxrayvision |
 | `common_technical_qa` | common | P1 | implemented | — |
 | `common_report_qa` | common | P1 | implemented | — |

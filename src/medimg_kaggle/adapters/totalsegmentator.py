@@ -13,6 +13,12 @@ from typing import Any
 from .base import Adapter, RunResult
 
 
+#: Extra upstream ``totalsegmentator()`` kwargs forwarded when provided.
+#: ``license_number`` is only needed for license-gated subtasks (e.g.
+#: ``coronary_arteries``); never set it by default.
+_PASSTHROUGH = ("roi_subset", "license_number")
+
+
 class TotalSegmentatorAdapter(Adapter):
     """Runs upstream TotalSegmentator v2 on a NIfTI file or DICOM directory."""
 
@@ -43,6 +49,10 @@ class TotalSegmentatorAdapter(Adapter):
         device = opts.get("device", "gpu")
         ml = bool(opts.get("ml", False))
 
+        # Optional upstream kwargs forwarded only when given (keeps the call
+        # signature minimal for older TotalSegmentator versions).
+        extra = {k: opts[k] for k in _PASSTHROUGH if opts.get(k) is not None}
+
         # With ml=True upstream writes a single file at `output`, so pass a filename.
         target = output_dir / "segmentations.nii.gz" if ml else output_dir
         totalsegmentator(
@@ -53,8 +63,8 @@ class TotalSegmentatorAdapter(Adapter):
             device=device,
             ml=ml,
             quiet=opts.get("quiet", False),
+            **extra,
         )
-
 
         metadata = {
             "task": task,
@@ -62,6 +72,7 @@ class TotalSegmentatorAdapter(Adapter):
             "device": device,
             "ml": ml,
             "input_kind": "dicom_dir" if is_dicom_dir else "nifti",
+            "roi_subset": extra.get("roi_subset"),
             "upstream": "https://github.com/wasserth/TotalSegmentator",
         }
         return RunResult(output_path=target, metadata=metadata)

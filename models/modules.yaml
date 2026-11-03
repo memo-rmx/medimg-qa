@@ -26,30 +26,30 @@ modules:
   - id: tc_lung_nodules
     modality: tc
     priority: P1
-    status: stub
-    models: [lung-nodule]
-    description: Lung nodule detection on chest CT with size follow-up comparison against a prior study.
+    status: implemented
+    models: [totalsegmentator, lung-nodule]
+    description: Lung nodule detection on chest CT (TotalSegmentator lung_nodules by default, optional MONAI RetinaNet bundle) with size/VDT follow-up vs a prior study.
 
   - id: tc_critical
     modality: tc
     priority: P1
-    status: stub
-    models: [rsna_ich, rsna_pe, rsna_pneumothorax]
-    description: Critical/urgent findings triage on CT (intracranial hemorrhage, pulmonary embolism, pneumothorax).
+    status: implemented
+    models: [totalsegmentator]
+    description: Critical findings triage on CT - intraparenchymal hemorrhage (TotalSegmentator cerebral_bleed), pneumothorax and PE (HU heuristics on TotalSegmentator masks). RSNA competition models (rsna_ich, rsna_pe, rsna_pneumothorax) are not used (unclear licenses).
 
   - id: tc_cac
     modality: tc
     priority: P1
-    status: stub
-    models: [coronary_calcium]
-    description: Coronary artery calcium segmentation and Agatston-like scoring from CT.
+    status: implemented
+    models: [totalsegmentator, coronary_calcium]
+    description: Agatston-like coronary artery calcium score on non-contrast CT (heart-region proxy by default; license-gated coronary_arteries task only on request).
 
   - id: tc_bmd
     modality: tc
     priority: P1
-    status: stub
-    models: [opportunistic_bmd]
-    description: Opportunistic bone mineral density estimation from routine CT (osteoporosis risk flag).
+    status: implemented
+    models: [totalsegmentator, opportunistic_bmd]
+    description: Opportunistic BMD flag from L1 trabecular HU on routine CT (Pickhardt 2013 cut-offs).
 
   - id: rx_chest
     modality: rx

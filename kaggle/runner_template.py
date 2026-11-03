@@ -30,6 +30,11 @@ MODULE_ID = os.environ.get("MEDIMG_MODULE_ID", "")
 PIP_REQUIREMENTS = {
     "totalsegmentator": ["TotalSegmentator"],
     "tc_organ_volumes": ["TotalSegmentator"],
+    "tc_lung_nodules": ["TotalSegmentator", "scipy"],
+    "tc_critical": ["TotalSegmentator", "scipy"],
+    "tc_cac": ["TotalSegmentator", "scipy"],
+    "tc_bmd": ["TotalSegmentator", "scipy"],
+    "lung-nodule": ["monai[nibabel,itk]", "pytorch-ignite", "torchvision"],
     "rx_chest": ["torchxrayvision"],
     "common_technical_qa": ["pydicom"],
 }

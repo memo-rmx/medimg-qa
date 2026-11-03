@@ -7,12 +7,14 @@ from .base import Adapter, RunResult
 from .stubs import StubAdapter
 from .totalsegmentator import TotalSegmentatorAdapter
 from .torchxrayvision_adapter import RxChestAdapter
+from .monai_lung_nodule import MonaiLungNoduleAdapter
 
 #: Explicit real adapters, keyed by catalog model id. Every other id falls
 #: back to StubAdapter.
 _REAL_ADAPTERS: dict[str, type[Adapter]] = {
     "totalsegmentator": TotalSegmentatorAdapter,
     "torchxrayvision": RxChestAdapter,
+    "lung-nodule": MonaiLungNoduleAdapter,
 }
 
 
@@ -44,6 +46,7 @@ __all__ = [
     "StubAdapter",
     "TotalSegmentatorAdapter",
     "RxChestAdapter",
+    "MonaiLungNoduleAdapter",
     "get_adapter",
     "registered_real_adapters",
     "list_models",

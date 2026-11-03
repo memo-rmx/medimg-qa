@@ -103,6 +103,10 @@ _IMPLEMENTATIONS: dict[str, Callable[..., dict[str, Any]]] = {
     "common_report_qa": _run_common_report_qa,
 }
 
+from .qa.tc import TC_IMPLEMENTATIONS  # noqa: E402  (tc_lung_nodules, tc_critical, tc_cac, tc_bmd)
+
+_IMPLEMENTATIONS.update(TC_IMPLEMENTATIONS)
+
 
 def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str, Any]:
     """Run a QA module by id.
