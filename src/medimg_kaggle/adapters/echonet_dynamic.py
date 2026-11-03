@@ -35,6 +35,7 @@ from typing import Any, Iterator
 from .base import Adapter, RunResult
 from .eco_common import (
     check_acquisition,
+    identity_flags,
     load_frames,
     pixel_export_allowed,
     require_restricted_opt_in,
@@ -199,7 +200,7 @@ class EchoNetDynamicAdapter(Adapter):
         input_path = Path(input_path)
         output_dir = Path(output_dir)
         if not input_path.exists():
-            raise FileNotFoundError(f"input not found: {input_path}")
+            raise FileNotFoundError("input not found")
 
         model = opts.get("model")
         weights = resolve_opt(opts, "weights", "MEDIMG_ECHONET_WEIGHTS")
@@ -228,8 +229,9 @@ class EchoNetDynamicAdapter(Adapter):
 
         raw, info = load_frames(input_path, acquisition=enforce)
         if raw.shape[0] < 2:
-            raise ValueError(f"EF needs a cine loop; got {raw.shape[0]} frame(s) from {input_path}")
+            raise ValueError(f"EF needs a cine loop; got {raw.shape[0]} frame(s) from {info.get('source_pseudo_id')}")
         n_frames = int(raw.shape[0])
+        flags.extend(identity_flags(info.get("identity")))
         video = preprocess_video(raw, mean, std)
         del raw
 
@@ -266,7 +268,8 @@ class EchoNetDynamicAdapter(Adapter):
             "n_frames": n_frames,
             "frame_time_ms": info.get("frame_time_ms"),
             "normalization": {"mean": mean, "std": std, "source": norm_source},
-            "source_file": info.get("source"),
+            "source_pseudo_id": info.get("source_pseudo_id"),
+            "identity": info.get("identity"),
             "phi_risk": not export_ok,
             "pixel_export_blocked": not export_ok,
             "flags": flags,

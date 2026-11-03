@@ -6,13 +6,49 @@ lazily by the adapters themselves. Nothing in this file downloads weights.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
+import secrets
 from pathlib import Path
 from typing import Any
 
 #: Env var that opts in to models whose weights are not under a verified
 #: permissive license (non-commercial, research-only, unlicensed or gated).
 RESTRICTED_WEIGHTS_ENV = "MEDIMG_ALLOW_RESTRICTED_WEIGHTS"
+
+
+#: Env var with the HMAC key for pseudonyms (same contract as
+#: ``medimg_kaggle.qa.contract``). Without it an ephemeral per-process key is
+#: used: pseudonyms are consistent within one run and unlinkable across runs.
+PSEUDO_KEY_ENV = "MEDIMG_PSEUDO_KEY"
+_EPHEMERAL_KEY = secrets.token_bytes(32)
+
+
+def pseudonymize(value: Any, prefix: str) -> str | None:
+    """Keyed, irreversible pseudonym ``<prefix>-<16 hex>`` (None/empty stays None).
+
+    ``hmac(key, f"{prefix}:{value}", sha256)``: ``st`` for StudyInstanceUID,
+    ``pt`` for PatientID, ``file`` for file paths. UIDs, PatientID and paths
+    never leave the ECO modules in clear.
+    """
+    if value is None or str(value).strip() == "":
+        return None
+    env = os.environ.get(PSEUDO_KEY_ENV)
+    key = env.encode("utf-8") if env else _EPHEMERAL_KEY
+    digest = hmac.new(key, f"{prefix}:{str(value).strip()}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{prefix}-{digest[:16]}"
+
+
+def file_pseudo_id(path: Path | str, root: Path | str | None = None) -> str | None:
+    """``file-<hex>`` for ``path`` (relative to ``root`` when it is a folder, else the file name)."""
+    path = Path(path)
+    if root is not None and Path(root).is_dir():
+        try:
+            return pseudonymize(path.relative_to(root).as_posix(), "file")
+        except ValueError:
+            pass
+    return pseudonymize(path.name, "file")
 
 
 class RestrictedWeightsError(PermissionError):
@@ -58,7 +94,7 @@ def first_dicom_file(path: Path) -> Path:
         except Exception:  # noqa: BLE001
             continue
         return candidate
-    raise FileNotFoundError(f"no readable DICOM file found under {path}")
+    raise FileNotFoundError("no readable DICOM file found in the input")
 
 
 def load_frames(path: Path, acquisition: str | None = None) -> tuple[Any, dict[str, Any]]:
@@ -69,17 +105,21 @@ def load_frames(path: Path, acquisition: str | None = None) -> tuple[Any, dict[s
     videos (EchoNet-Dynamic's own format). Returned info carries the source
     file and, when present, physical pixel spacing in mm, the frame rate and
     the ``BurnedInAnnotation`` value. With ``acquisition`` set, a DICOM
-    input must be a single study and the selected file must match that
-    acquisition (see ``select_dicom``).
+    input must be a single study and patient and the selected file must match
+    that acquisition (see ``select_dicom``). The source file is reported only
+    as a pseudonym (``source_pseudo_id``) and ``identity`` carries the
+    pseudonymized study/patient plus its verification status.
     """
     import numpy as np
 
     path = Path(path)
     info: dict[str, Any] = {"pixel_spacing_mm": None, "frame_time_ms": None, "burned_in_annotation": None}
     suffix = path.suffix.lower()
+    if suffix in (".npy", ".avi"):
+        info["source_pseudo_id"] = file_pseudo_id(path)
+        info["identity"] = unverified_identity()
     if suffix == ".npy":
         arr = np.load(path)
-        info["source"] = str(path)
     elif suffix == ".avi":
         try:
             import cv2
@@ -95,15 +135,19 @@ def load_frames(path: Path, acquisition: str | None = None) -> tuple[Any, dict[s
         fps = cap.get(cv2.CAP_PROP_FPS)
         cap.release()
         if not frames:
-            raise ValueError(f"no frames decoded from {path}")
+            raise ValueError(f"no frames decoded from {info['source_pseudo_id']}")
         arr = np.stack(frames)
-        info["source"] = str(path)
         info["frame_time_ms"] = 1000.0 / fps if fps else None
     else:
         import pydicom
 
-        dcm_path = select_dicom(path, acquisition) if acquisition else first_dicom_file(path)
+        if acquisition:
+            dcm_path, identity = select_dicom(path, acquisition)
+        else:
+            dcm_path = first_dicom_file(path)
+            identity = study_identity(study_headers(path))
         ds = pydicom.dcmread(str(dcm_path))
+        info["identity"] = identity
         info["burned_in_annotation"] = str(getattr(ds, "BurnedInAnnotation", "") or "").upper() or None
         arr = ds.pixel_array
         frames_n = int(getattr(ds, "NumberOfFrames", 1) or 1)
@@ -117,7 +161,7 @@ def load_frames(path: Path, acquisition: str | None = None) -> tuple[Any, dict[s
             arr = convert_color_space(arr, photometric, "RGB")
         if frames_n == 1:
             arr = arr[None, ...]
-        info["source"] = str(dcm_path)
+        info["source_pseudo_id"] = file_pseudo_id(dcm_path, path)
         info["pixel_spacing_mm"] = dicom_pixel_spacing_mm(ds)
         ft = getattr(ds, "FrameTime", None)
         info["frame_time_ms"] = float(ft) if ft not in (None, "") else None
@@ -128,7 +172,7 @@ def load_frames(path: Path, acquisition: str | None = None) -> tuple[Any, dict[s
     if arr.ndim == 3:  # (F, H, W) grayscale
         arr = np.repeat(arr[..., None], 3, axis=-1)
     if arr.ndim != 4 or arr.shape[-1] not in (1, 3):
-        raise ValueError(f"unsupported image shape {arr.shape} from {path}")
+        raise ValueError(f"unsupported image shape {arr.shape} from {info.get('source_pseudo_id')}")
     if arr.shape[-1] == 1:
         arr = np.repeat(arr, 3, axis=-1)
     return arr, info
@@ -275,30 +319,75 @@ def study_headers(path: Path) -> list[tuple[Path, Any]]:
         except Exception:  # noqa: BLE001
             continue
     if not out:
-        raise FileNotFoundError(f"no readable DICOM file found under {path}")
+        raise FileNotFoundError("no readable DICOM file found in the input")
     return out
 
 
+IDENTITY_FIELDS = (("StudyInstanceUID", "st", "study_pseudo_id"), ("PatientID", "pt", "patient_pseudo_id"))
+
+
+def unverified_identity() -> dict[str, Any]:
+    """Identity block for header-less inputs (``.npy``/``.avi``): nothing to verify."""
+    return {"study_pseudo_id": None, "patient_pseudo_id": None, "status": "unverified", "missing": []}
+
+
+def study_identity(headers: list[tuple[Path, Any]]) -> dict[str, Any]:
+    """Check that all files share one StudyInstanceUID and one PatientID.
+
+    Raises :class:`AcquisitionError` when non-empty values differ (mixed
+    studies or patients). Empty/absent values are not ignored: they are listed
+    in ``missing`` and ``status`` becomes ``"missing"`` (``"consistent"`` when
+    every file carries both). Only pseudonyms (``st-...``/``pt-...``) are
+    returned; values never appear in clear, not even in error messages.
+    """
+    out: dict[str, Any] = {"study_pseudo_id": None, "patient_pseudo_id": None, "status": "consistent",
+                           "missing": []}
+    for tag, prefix, key in IDENTITY_FIELDS:
+        values = [str(getattr(ds, tag, "") or "").strip() for _, ds in headers]
+        present = {v for v in values if v}
+        if len(present) > 1:
+            what = "studies" if prefix == "st" else "patients"
+            raise AcquisitionError(f"input mixes {len(present)} {what} ({tag}); pass one study per case")
+        n_empty = sum(1 for v in values if not v)
+        if n_empty:
+            out["missing"].append(f"{tag} empty in {n_empty}/{len(values)} file(s)")
+            out["status"] = "missing"
+        out[key] = pseudonymize(next(iter(present), None), prefix)
+    return out
+
+
+def identity_flags(identity: dict[str, Any] | None) -> list[str]:
+    """Human-readable flags for an identity block that is not fully verified."""
+    if not identity:
+        return []
+    if identity.get("status") == "missing":
+        return ["identity not verified: " + "; ".join(identity["missing"])
+                + " (cannot confirm a single study/patient)"]
+    if identity.get("status") == "unverified":
+        return ["identity not verified: input has no DICOM headers (StudyInstanceUID/PatientID)"]
+    return []
+
+
 def assert_single_study(headers: list[tuple[Path, Any]]) -> str | None:
-    """Raise AcquisitionError if the files span more than one StudyInstanceUID."""
-    uids = {str(getattr(ds, "StudyInstanceUID", "") or "") for _, ds in headers}
-    uids.discard("")
-    if len(uids) > 1:
-        raise AcquisitionError(f"input mixes {len(uids)} studies (StudyInstanceUID); pass one study per case")
-    return next(iter(uids), None)
+    """Raise AcquisitionError on mixed studies/patients; return the study pseudonym."""
+    return study_identity(headers)["study_pseudo_id"]
 
 
-def select_dicom(path: Path, acquisition: str) -> Path:
-    """Pick the first file of a single-study input that matches ``acquisition``."""
+def select_dicom(path: Path, acquisition: str) -> tuple[Path, dict[str, Any]]:
+    """Pick the first file of a single-study input that matches ``acquisition``.
+
+    Returns ``(file, identity)`` (see :func:`study_identity`).
+    """
+    path = Path(path)
     headers = study_headers(path)
-    assert_single_study(headers)
+    identity = study_identity(headers)
     reasons = []
     for f, ds in headers:
         problems = acquisition_problems(ds, acquisition)
         if not problems:
-            return f
-        reasons.append(f"{f.name}: {'; '.join(problems)}")
-    raise AcquisitionError(f"no {acquisition} acquisition found in {path}: " + " | ".join(reasons[:5]))
+            return f, identity
+        reasons.append(f"{file_pseudo_id(f, path)}: {'; '.join(problems)}")
+    raise AcquisitionError(f"no {acquisition} acquisition found in the input: " + " | ".join(reasons[:5]))
 
 
 def check_acquisition(path: Path, acquisition: str, opts: dict[str, Any]) -> tuple[str | None, list[str]]:
@@ -315,7 +404,7 @@ def check_acquisition(path: Path, acquisition: str, opts: dict[str, Any]) -> tup
         asserted = opts.get("acquisition")
         if asserted != acquisition:
             raise AcquisitionError(
-                f"{Path(path).name} has no DICOM headers to verify a {acquisition} acquisition; "
+                f"{Path(path).suffix.lower()} input has no DICOM headers to verify a {acquisition} acquisition; "
                 f"pass acquisition={acquisition!r} to assert it (or use DICOM input)"
             )
         return None, [f"acquisition asserted by caller ({acquisition}), not verified from headers"]

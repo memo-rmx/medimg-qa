@@ -15,7 +15,7 @@ NOT predicted by the model: when not supplied, the TI-RADS level is a lower
 bound (``complete=False``).
 
 Inputs are validated before inference: a DICOM input must be a single
-study (one StudyInstanceUID) and a US thyroid acquisition (BodyPartExamined
+study and patient (one StudyInstanceUID and PatientID) and a US thyroid acquisition (BodyPartExamined
 or descriptions); header-less ``.npy``/``.avi`` inputs require the caller to
 assert ``acquisition="thyroid"``. Weights are loaded with
 ``torch.load(weights_only=True)``. If the source declares
@@ -37,6 +37,7 @@ from typing import Any
 from .base import Adapter, RunResult
 from .eco_common import (
     check_acquisition,
+    identity_flags,
     load_frames,
     pixel_export_allowed,
     require_restricted_opt_in,
@@ -160,7 +161,7 @@ class ThyroidTrfeAdapter(Adapter):
         input_path = Path(input_path)
         output_dir = Path(output_dir)
         if not input_path.exists():
-            raise FileNotFoundError(f"input not found: {input_path}")
+            raise FileNotFoundError("input not found")
 
         model = opts.get("model")
         weights = resolve_opt(opts, "weights", "MEDIMG_TRFE_WEIGHTS")
@@ -199,7 +200,7 @@ class ThyroidTrfeAdapter(Adapter):
         gray = rgb.mean(axis=-1)
         feats = mask_features(mask, gray, tuple(spacing) if spacing else None)
 
-        flags: list[str] = list(acq_flags)
+        flags: list[str] = list(acq_flags) + identity_flags(info.get("identity"))
         lexicon = dict(opts.get("features") or {})
         if not feats["nodule_found"]:
             flags.append("no nodule segmented: check image/view")
@@ -227,7 +228,8 @@ class ThyroidTrfeAdapter(Adapter):
             "tirads": score,
             "flags": flags,
             "mask_path": str(mask_path) if mask_path else None,
-            "source_file": info.get("source"),
+            "source_pseudo_id": info.get("source_pseudo_id"),
+            "identity": info.get("identity"),
             "phi_risk": not export_ok,
             "pixel_export_blocked": not export_ok,
             "frame_index": frame_idx,

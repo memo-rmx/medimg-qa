@@ -7,7 +7,8 @@ Rule-based, no learned model. For every readable DICOM in the study it checks:
 - Burned-in annotation flag (US images often carry PHI burned into pixels):
   ``BurnedInAnnotation=YES`` marks the case (``phi_risk``) and sets
   ``pixel_export_blocked`` so no pixel-derived output should leave the site.
-- The folder is a single study (one StudyInstanceUID) and, with
+- The folder is a single study and patient (one StudyInstanceUID and one
+  PatientID; empty values are reported, not ignored) and, with
   ``order["acquisition"]`` (``thyroid`` | ``a4c``), that some image matches
   the expected acquisition.
 - Physical calibration (SequenceOfUltrasoundRegions or PixelSpacing), which
@@ -16,6 +17,9 @@ Rule-based, no learned model. For every readable DICOM in the study it checks:
 - Cine requirements (e.g. echocardiography needs a multi-frame loop with
   frame timing; ``order["require_cine"]`` or body part HEART).
 - Simple image-quality flags: too dark, saturated, low contrast, mostly empty.
+
+Files, StudyInstanceUID and PatientID are only reported as keyed pseudonyms
+(``file-...``, ``st-...``, ``pt-...``; see ``eco_common.pseudonymize``).
 
 Low maturity: thresholds are heuristic and meant to surface items for human
 review, not to grade studies.
@@ -49,7 +53,7 @@ def _study_files(study_path: Path, max_files: int) -> list[Path]:
         if len(files) >= max_files:
             break
     if not files:
-        raise FileNotFoundError(f"no readable DICOM file found under {study_path}")
+        raise FileNotFoundError("no readable DICOM file found in the input")
     return files
 
 
@@ -83,10 +87,10 @@ def image_quality_flags(pixels: Any, bits_stored: int | None = None) -> tuple[di
     return metrics, flags
 
 
-def _check_file(path: Path, order: dict[str, Any]) -> dict[str, Any]:
+def _check_file(path: Path, order: dict[str, Any], root: Path) -> dict[str, Any]:
     import pydicom
 
-    from ..adapters.eco_common import acquisition_problems, dicom_pixel_spacing_mm
+    from ..adapters.eco_common import acquisition_problems, dicom_pixel_spacing_mm, file_pseudo_id, pseudonymize
     from . import technical_qa
 
     ds = pydicom.dcmread(str(path))
@@ -140,8 +144,9 @@ def _check_file(path: Path, order: dict[str, Any]) -> dict[str, Any]:
     acq_problems = acquisition_problems(ds, acquisition) if acquisition else []
 
     return {
-        "file": str(path),
-        "study_instance_uid": str(getattr(ds, "StudyInstanceUID", "") or "") or None,
+        "file_pseudo_id": file_pseudo_id(path, root),
+        "study_pseudo_id": pseudonymize(getattr(ds, "StudyInstanceUID", None), "st"),
+        "patient_pseudo_id": pseudonymize(getattr(ds, "PatientID", None), "pt"),
         "burned_in_annotation": burned or None,
         "acquisition_problems": acq_problems,
         "modality": modality,
@@ -165,7 +170,9 @@ def run(study_path: Path | str, order: dict[str, Any] | None = None, max_files: 
     ``order`` (optional) may contain ``modality``, ``body_part``,
     ``laterality``, ``series_keywords``, ``preset_keywords``,
     ``require_cine`` (bool) and ``acquisition`` (``thyroid`` | ``a4c``). Returns per-file results and a flat ``issues``
-    list prefixed with the file name.
+    list prefixed with the file pseudonym (``file-...``). ``identity`` holds
+    the study/patient pseudonyms and ``status`` (``consistent`` | ``missing``
+    | ``mixed``).
     """
     try:
         import pydicom  # noqa: F401
@@ -175,17 +182,36 @@ def run(study_path: Path | str, order: dict[str, Any] | None = None, max_files: 
     study_path = Path(study_path)
     order = order or {}
     files = _study_files(study_path, max_files)
-    per_file = [_check_file(f, order) for f in files]
+    per_file = [_check_file(f, order, study_path) for f in files]
 
-    issues = [f"{Path(r['file']).name}: {i}" for r in per_file for i in r["issues"]]
+    issues = [f"{r['file_pseudo_id']}: {i}" for r in per_file for i in r["issues"]]
     require_cine = order.get("require_cine")
     if require_cine is None:
         require_cine = any(r["is_cardiac"] for r in per_file)
     if require_cine and not any(r["number_of_frames"] > 1 for r in per_file):
         issues.append("study requires a cine loop (echocardiography) but only single frames were found")
-    studies = {r["study_instance_uid"] for r in per_file if r["study_instance_uid"]}
+    studies = {r["study_pseudo_id"] for r in per_file if r["study_pseudo_id"]}
+    patients = {r["patient_pseudo_id"] for r in per_file if r["patient_pseudo_id"]}
+    identity: dict[str, Any] = {
+        "study_pseudo_id": next(iter(studies)) if len(studies) == 1 else None,
+        "patient_pseudo_id": next(iter(patients)) if len(patients) == 1 else None,
+        "status": "consistent",
+        "missing": [],
+    }
     if len(studies) > 1:
         issues.append(f"folder mixes {len(studies)} studies (StudyInstanceUID): one study per case expected")
+    if len(patients) > 1:
+        issues.append(f"folder mixes {len(patients)} patients (PatientID): one patient per case expected")
+    for key, tag in (("study_pseudo_id", "StudyInstanceUID"), ("patient_pseudo_id", "PatientID")):
+        n_empty = sum(1 for r in per_file if not r[key])
+        if n_empty:
+            identity["missing"].append(f"{tag} empty in {n_empty}/{len(per_file)} file(s)")
+    if identity["missing"]:
+        identity["status"] = "missing"
+        issues.append("identity not verified: " + "; ".join(identity["missing"])
+                      + " (cannot confirm a single study/patient)")
+    if len(studies) > 1 or len(patients) > 1:
+        identity["status"] = "mixed"
     acquisition = order.get("acquisition")
     if acquisition and all(r["acquisition_problems"] for r in per_file):
         issues.append(f"no image matches the expected {acquisition} acquisition: "
@@ -198,6 +224,8 @@ def run(study_path: Path | str, order: dict[str, Any] | None = None, max_files: 
     return {
         "n_files": len(per_file),
         "n_studies": len(studies),
+        "n_patients": len(patients),
+        "identity": identity,
         "phi_risk": phi_risk,
         "pixel_export_blocked": phi_risk,
         "files": per_file,

@@ -110,6 +110,10 @@ class FakeTrfe:
         return _T(logits), _T(np.zeros_like(logits)), _T(np.zeros((1, 1)))
 
 
+SYNTH_STUDY_UID = "1.2.826.0.1.3680043.99999.1"
+SYNTH_PATIENT_ID = "SYNTH-PT-0001"
+
+
 def _us_dicom(path, pixels, **tags):
     pytest.importorskip("pydicom")
     from pydicom.dataset import FileDataset, FileMetaDataset
@@ -134,8 +138,11 @@ def _us_dicom(path, pixels, **tags):
     ds.HighBit = 7
     ds.PixelRepresentation = 0
     ds.PixelData = pixels.tobytes()
+    # Synthetic identity (never real data); pass None to omit a tag.
+    tags = {"StudyInstanceUID": SYNTH_STUDY_UID, "PatientID": SYNTH_PATIENT_ID, **tags}
     for k, v in tags.items():
-        setattr(ds, k, v)
+        if v is not None:
+            setattr(ds, k, v)
     ds.save_as(path)
     return path
 
@@ -262,7 +269,10 @@ def test_eco_technical_qa_burned_in_marks_case_and_blocks_export(tmp_path):
     _us_dicom(study / "b.dcm", _speckle((64, 64), seed=2), BurnedInAnnotation="NO", PixelSpacing=[0.1, 0.1])
     r = run_module("eco_technical_qa", study)
     assert r["phi_risk"] is True and r["pixel_export_blocked"] is True
-    assert any("a.dcm: BurnedInAnnotation=YES" in i and "export blocked" in i for i in r["issues"])
+    from medimg_kaggle.adapters.eco_common import file_pseudo_id
+
+    tag = file_pseudo_id(study / "a.dcm", study)
+    assert any(i.startswith(f"{tag}: BurnedInAnnotation=YES") and "export blocked" in i for i in r["issues"])
 
     clean = tmp_path / "clean"
     clean.mkdir()
@@ -445,13 +455,17 @@ def test_echo_ef_rejects_wrong_acquisition(tmp_path, fake_torch):
 
 
 def test_echo_ef_view_from_view_code_sequence(tmp_path, fake_torch):
+    pytest.importorskip("pydicom")
     from pydicom.dataset import Dataset
+
+    from medimg_kaggle.adapters.eco_common import file_pseudo_id
 
     view = Dataset()
     view.CodeMeaning = "Apical four chamber"
     f = _us_dicom(tmp_path / "a4c.dcm", _speckle((8, 32, 32)), BodyPartExamined="HEART", ViewCodeSequence=[view])
     out = EchoNetDynamicAdapter().run(f, tmp_path / "o", model=FakeEFModel(), mean=TRAIN_MEAN, std=TRAIN_STD, frames=4)
-    assert out.metadata["source_file"].endswith("a4c.dcm")
+    assert "source_file" not in out.metadata
+    assert out.metadata["source_pseudo_id"] == file_pseudo_id(f)
 
 
 def test_echo_ef_npy_requires_asserted_acquisition(tmp_path, fake_torch):
@@ -472,7 +486,9 @@ def test_echo_ef_folder_must_be_single_study_and_picks_matching_file(tmp_path, f
               SeriesDescription="PLAX")
     _us_dicom(study / "2_a4c.dcm", _speckle((8, 32, 32)), StudyInstanceUID="1.2.3", **A4C_TAGS)
     out = EchoNetDynamicAdapter().run(study, tmp_path / "o1", **kw)
-    assert out.metadata["source_file"].endswith("2_a4c.dcm")
+    from medimg_kaggle.adapters.eco_common import file_pseudo_id
+
+    assert out.metadata["source_pseudo_id"] == file_pseudo_id(study / "2_a4c.dcm", study)
 
     _us_dicom(study / "3_other.dcm", _speckle((8, 32, 32)), StudyInstanceUID="9.9.9", **A4C_TAGS)
     with pytest.raises(AcquisitionError, match="mixes 2 studies"):
@@ -598,3 +614,150 @@ def test_thyroid_partial_features_lower_bound_and_no_nodule(tmp_path, fake_torch
     empty = run_module("eco_thyroid_tirads", tmp_path / "img.npy", output_dir=tmp_path / "o2",
                        model=FakeTrfe(box=(0, 0, 0, 0)), acquisition="thyroid")
     assert empty["tirads"] is None and any("no nodule" in i for i in empty["issues"])
+
+
+# --------------------------------------------------------------------------- pseudonymization / identity
+
+
+def _assert_no_clear_identifiers(payload, *secrets):
+    text = json.dumps(payload, default=str)
+    assert "source_file" not in text and '"file":' not in text
+    for value in secrets:
+        assert str(value) not in text, value
+
+
+def test_pseudonymize_matches_common_contract_formula(monkeypatch):
+    import hashlib
+    import hmac
+
+    from medimg_kaggle.adapters.eco_common import pseudonymize
+
+    monkeypatch.setenv("MEDIMG_PSEUDO_KEY", "clave-sintetica")
+    expected = hmac.new(b"clave-sintetica", f"st:{SYNTH_STUDY_UID}".encode(), hashlib.sha256).hexdigest()[:16]
+    assert pseudonymize(f" {SYNTH_STUDY_UID} ", "st") == f"st-{expected}"
+    assert pseudonymize("", "st") is None and pseudonymize(None, "file") is None
+    monkeypatch.delenv("MEDIMG_PSEUDO_KEY")
+    eph = pseudonymize(SYNTH_STUDY_UID, "st")  # ephemeral per-process key: stable within the run
+    assert eph == pseudonymize(SYNTH_STUDY_UID, "st") and eph != f"st-{expected}"
+
+
+def test_eco_technical_qa_output_has_no_paths_or_uids(tmp_path):
+    study = tmp_path / "estudio_sintetico"
+    study.mkdir()
+    _us_dicom(study / "nombre_revelador.dcm", _speckle((64, 64)), PixelSpacing=[0.1, 0.1], BurnedInAnnotation="NO")
+    r = run_module("eco_technical_qa", study)
+    _assert_no_clear_identifiers(r, SYNTH_STUDY_UID, SYNTH_PATIENT_ID, "nombre_revelador", str(tmp_path))
+    f = r["files"][0]
+    assert f["file_pseudo_id"].startswith("file-") and f["study_pseudo_id"].startswith("st-")
+    assert f["patient_pseudo_id"].startswith("pt-")
+    assert r["identity"]["status"] == "consistent" and r["identity"]["study_pseudo_id"] == f["study_pseudo_id"]
+
+
+def test_eco_technical_qa_flags_mixed_patients_and_missing_ids(tmp_path):
+    mixed = tmp_path / "mixed"
+    mixed.mkdir()
+    _us_dicom(mixed / "a.dcm", _speckle((64, 64)), PixelSpacing=[0.1, 0.1], BurnedInAnnotation="NO")
+    _us_dicom(mixed / "b.dcm", _speckle((64, 64)), PixelSpacing=[0.1, 0.1], BurnedInAnnotation="NO",
+              PatientID="SYNTH-PT-0002")
+    r = run_module("eco_technical_qa", mixed)
+    assert r["n_studies"] == 1 and r["n_patients"] == 2
+    assert any("mixes 2 patients (PatientID)" in i for i in r["issues"])
+    assert r["identity"]["status"] == "mixed"
+    _assert_no_clear_identifiers(r, SYNTH_PATIENT_ID, "SYNTH-PT-0002")
+
+    for tag in ("StudyInstanceUID", "PatientID"):
+        missing = tmp_path / f"missing_{tag}"
+        missing.mkdir()
+        _us_dicom(missing / "a.dcm", _speckle((64, 64)), PixelSpacing=[0.1, 0.1], BurnedInAnnotation="NO")
+        _us_dicom(missing / "b.dcm", _speckle((64, 64)), PixelSpacing=[0.1, 0.1], BurnedInAnnotation="NO",
+                  **{tag: ""})
+        r = run_module("eco_technical_qa", missing)
+        assert r["identity"]["status"] == "missing"
+        assert any("identity not verified" in i and f"{tag} empty in 1/2" in i for i in r["issues"])
+
+
+def test_echo_ef_output_has_no_paths_or_uids(tmp_path, fake_torch):
+    study = tmp_path / "estudio_sintetico"
+    study.mkdir()
+    _us_dicom(study / "nombre_revelador.dcm", _speckle((8, 32, 32)), **A4C_TAGS)
+    out = run_module("eco_echo_ef", study, output_dir=tmp_path / "o", model=FakeEFModel(), mean=TRAIN_MEAN,
+                     std=TRAIN_STD, frames=4)
+    meta = {k: v for k, v in out.items() if k != "output_path"}  # output_path is the job's own output dir
+    _assert_no_clear_identifiers(meta, SYNTH_STUDY_UID, SYNTH_PATIENT_ID, "nombre_revelador", str(study))
+    saved = json.loads((tmp_path / "o" / "ef.json").read_text())
+    _assert_no_clear_identifiers(saved, SYNTH_STUDY_UID, SYNTH_PATIENT_ID, "nombre_revelador", str(study))
+    assert out["source_pseudo_id"].startswith("file-")
+    assert out["identity"]["status"] == "consistent"
+    assert out["identity"]["study_pseudo_id"].startswith("st-")
+    assert out["identity"]["patient_pseudo_id"].startswith("pt-")
+    assert not any("identity" in i for i in out["issues"])
+
+
+def test_echo_ef_rejects_mixed_patients_and_marks_missing_ids(tmp_path, fake_torch):
+    kw = dict(model=FakeEFModel(), mean=TRAIN_MEAN, std=TRAIN_STD, frames=4)
+    mixed = tmp_path / "mixed"
+    mixed.mkdir()
+    _us_dicom(mixed / "1.dcm", _speckle((8, 32, 32)), **A4C_TAGS)
+    _us_dicom(mixed / "2.dcm", _speckle((8, 32, 32)), PatientID="SYNTH-PT-0002", **A4C_TAGS)
+    with pytest.raises(AcquisitionError, match="mixes 2 patients") as err:
+        EchoNetDynamicAdapter().run(mixed, tmp_path / "o1", **kw)
+    assert SYNTH_PATIENT_ID not in str(err.value) and "SYNTH-PT-0002" not in str(err.value)
+
+    for tag in ("StudyInstanceUID", "PatientID"):
+        d = tmp_path / f"missing_{tag}"
+        d.mkdir()
+        _us_dicom(d / "a4c.dcm", _speckle((8, 32, 32)), **{tag: None}, **A4C_TAGS)
+        out = EchoNetDynamicAdapter().run(d, tmp_path / f"o_{tag}", **kw).metadata
+        assert out["identity"]["status"] == "missing"
+        assert any("identity not verified" in x and tag in x for x in out["flags"])
+
+
+def test_echo_ef_mixed_studies_error_has_no_paths(tmp_path, fake_torch):
+    study = tmp_path / "nombre_revelador"
+    study.mkdir()
+    _us_dicom(study / "a.dcm", _speckle((8, 32, 32)), **A4C_TAGS)
+    _us_dicom(study / "b.dcm", _speckle((8, 32, 32)), StudyInstanceUID="1.2.826.0.1.3680043.99999.2", **A4C_TAGS)
+    with pytest.raises(AcquisitionError) as err:
+        EchoNetDynamicAdapter().run(study, tmp_path / "o", model=FakeEFModel(), mean=TRAIN_MEAN, std=TRAIN_STD,
+                                    frames=4)
+    assert "nombre_revelador" not in str(err.value) and SYNTH_STUDY_UID not in str(err.value)
+    plax = tmp_path / "plax_dir"
+    plax.mkdir()
+    _us_dicom(plax / "nombre_revelador.dcm", _speckle((8, 32, 32)), BodyPartExamined="HEART",
+              SeriesDescription="PLAX")
+    with pytest.raises(AcquisitionError, match="file-") as err:
+        EchoNetDynamicAdapter().run(plax, tmp_path / "o2", model=FakeEFModel(), mean=TRAIN_MEAN, std=TRAIN_STD,
+                                    frames=4)
+    assert "nombre_revelador" not in str(err.value)
+
+
+def test_echo_ef_npy_identity_unverified(tmp_path, fake_torch):
+    f = tmp_path / "nombre_revelador.npy"
+    np.save(f, _speckle((8, 32, 32)))
+    out = EchoNetDynamicAdapter().run(f, tmp_path / "o", acquisition="a4c", model=FakeEFModel(), mean=TRAIN_MEAN,
+                                      std=TRAIN_STD, frames=4).metadata
+    assert out["identity"]["status"] == "unverified"
+    assert any("identity not verified" in x for x in out["flags"])
+    _assert_no_clear_identifiers(out, "nombre_revelador")
+
+
+def test_thyroid_output_has_no_paths_and_checks_identity(tmp_path, fake_torch):
+    model = FakeTrfe(box=(60, 60, 120, 120))
+    study = tmp_path / "estudio_sintetico"
+    study.mkdir()
+    _us_dicom(study / "nombre_revelador.dcm", _speckle((100, 100)), **THYROID_TAGS)
+    out = run_module("eco_thyroid_tirads", study, output_dir=tmp_path / "o", model=model)
+    meta = {k: v for k, v in out.items() if k not in ("output_path", "mask_path")}
+    _assert_no_clear_identifiers(meta, SYNTH_STUDY_UID, SYNTH_PATIENT_ID, "nombre_revelador", str(study))
+    assert out["source_pseudo_id"].startswith("file-") and out["identity"]["status"] == "consistent"
+
+    _us_dicom(study / "otro.dcm", _speckle((100, 100)), PatientID="SYNTH-PT-0002", **THYROID_TAGS)
+    with pytest.raises(AcquisitionError, match="mixes 2 patients"):
+        run_module("eco_thyroid_tirads", study, output_dir=tmp_path / "o2", model=model)
+
+    missing = tmp_path / "missing"
+    missing.mkdir()
+    _us_dicom(missing / "a.dcm", _speckle((100, 100)), PatientID="", **THYROID_TAGS)
+    out = run_module("eco_thyroid_tirads", missing, output_dir=tmp_path / "o3", model=model)
+    assert out["identity"]["status"] == "missing"
+    assert any("identity not verified" in i and "PatientID" in i for i in out["issues"])
