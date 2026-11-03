@@ -113,42 +113,58 @@ def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: An
     region_kind = opts.get("region", "heart")
     seg_kw = {"device": opts.get("device", "gpu"), "adapter": opts.get("adapter")}
 
+    if region_kind not in ("heart", "coronary"):
+        raise ValueError(f"unknown region {region_kind!r} (expected 'heart' or 'coronary')")
+    rs = bool(opts.get("resample_masks", False))
+
+    result: dict[str, Any] = {
+        "module": "tc_cac",
+        "region": region_kind,
+        "validated": False,
+        # The default heart-region proxy is this repo's approximation of the
+        # coronary tree (counts valve/annular calcium): flag it explicitly.
+        "requires_validation": region_kind == "heart",
+        "requires_radiologist_review": True,
+    }
+    if region_kind == "heart":
+        result["validation_note"] = (
+            "heart-region proxy for the coronary arteries, not validated against reference Agatston scoring"
+        )
     ct_path = _ct.prepare_ct(study_path, output_dir)
     vol = _ct.load_ct(ct_path)
-    total = _ct.segment(ct_path, output_dir / "seg_total", "total", roi_subset=_HEART_ROIS, fast=False, **seg_kw)
-    heart = _ct.load_mask(total.get("heart"), vol)
-
-    result: dict[str, Any] = {"module": "tc_cac", "region": region_kind, "validated": False, "requires_radiologist_review": True}
-    if not heart.any():
-        result.update(status="not_assessable", reason="heart not in field of view")
-    else:
-        # Contrast check on the heart's eroded core (blood pool ~30-60 HU without contrast).
-        core = _ct.ndimage().binary_erosion(heart, iterations=2)
-        blood_hu = float(np.median(vol.data[core if core.any() else heart]))
-        result["heart_median_hu"] = round(blood_hu, 1)
-        if blood_hu > float(opts.get("max_blood_hu", 150.0)):
-            result.update(status="not_assessable", reason="contrast-enhanced scan: Agatston scoring requires non-contrast CT")
+    try:
+        total = _ct.segment(ct_path, output_dir / "seg_total", "total", roi_subset=_HEART_ROIS, fast=False, **seg_kw)
+        heart = _ct.require_mask(total, "heart", vol, resample=rs)
+        if not heart.any():
+            result.update(status="not_assessable", reason="heart not in field of view")
         else:
-            if region_kind == "coronary":
-                cor = _ct.segment(
-                    ct_path,
-                    output_dir / "seg_coronary",
-                    "coronary_arteries",
-                    allow_licensed=bool(opts.get("allow_licensed", False)),
-                    license_number=opts.get("license_number"),
-                    **seg_kw,
-                )
-                region = _dilate_mm(_ct.load_mask(cor.get("coronary_arteries"), vol), vol, 2.0)
-                result["method"] = "TotalSegmentator coronary_arteries (license-gated) dilated 2 mm"
-            elif region_kind == "heart":
-                region = _dilate_mm(heart, vol, float(opts.get("heart_margin_mm", 5.0)))
-                region &= ~_dilate_mm(_ct.load_mask(total.get("aorta"), vol), vol, 2.0)
-                bones = _ct.union((_ct.load_mask(total.get(b), vol) for b in _BONES), vol)
-                region &= ~_dilate_mm(bones, vol, 2.0)
-                result["method"] = "proxy: dilated heart minus aorta/bones (includes valve/annular calcium)"
+            # Contrast check on the heart's eroded core (blood pool ~30-60 HU without contrast).
+            core = _ct.ndimage().binary_erosion(heart, iterations=2)
+            blood_hu = float(np.median(vol.data[core if core.any() else heart]))
+            result["heart_median_hu"] = round(blood_hu, 1)
+            if blood_hu > float(opts.get("max_blood_hu", 150.0)):
+                result.update(status="not_assessable", reason="contrast-enhanced scan: Agatston scoring requires non-contrast CT")
             else:
-                raise ValueError(f"unknown region {region_kind!r} (expected 'heart' or 'coronary')")
-            result.update(status="ok", **agatston(vol, region, float(opts.get("min_area_mm2", 1.0))))
+                if region_kind == "coronary":
+                    cor = _ct.segment(
+                        ct_path,
+                        output_dir / "seg_coronary",
+                        "coronary_arteries",
+                        allow_licensed=bool(opts.get("allow_licensed", False)),
+                        license_number=opts.get("license_number"),
+                        **seg_kw,
+                    )
+                    region = _dilate_mm(_ct.require_mask(cor, "coronary_arteries", vol, resample=rs), vol, 2.0)
+                    result["method"] = "TotalSegmentator coronary_arteries (license-gated) dilated 2 mm"
+                else:
+                    region = _dilate_mm(heart, vol, float(opts.get("heart_margin_mm", 5.0)))
+                    region &= ~_dilate_mm(_ct.require_mask(total, "aorta", vol, resample=rs), vol, 2.0)
+                    bones = _ct.union((_ct.require_mask(total, b, vol, resample=rs) for b in _BONES), vol)
+                    region &= ~_dilate_mm(bones, vol, 2.0)
+                    result["method"] = "proxy: dilated heart minus aorta/bones (includes valve/annular calcium)"
+                result.update(status="ok", **agatston(vol, region, float(opts.get("min_area_mm2", 1.0))))
+    except _ct.MaskError as exc:
+        result.update(status="not_assessable", reason=str(exc))
 
     path = output_dir / "cac.json"
     path.write_text(json.dumps(result, indent=2))

@@ -32,6 +32,9 @@ from typing import Any
 from . import _ct
 
 FINDINGS = ("ich", "pneumothorax", "pe")
+#: Findings computed with home-made HU heuristics (not a trained model): they
+#: are always reported with ``requires_validation: True``.
+HEURISTIC_FINDINGS = frozenset({"pneumothorax", "pe"})
 
 DEFAULTS = {
     "ich_min_ml": 0.5,
@@ -134,41 +137,65 @@ def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: An
     p = {k: float(opts.get(k, v)) for k, v in DEFAULTS.items()}
     seg_kw = {"device": opts.get("device", "gpu"), "adapter": opts.get("adapter")}
 
+    rs = bool(opts.get("resample_masks", False))
     ct_path = _ct.prepare_ct(study_path, output_dir)
     vol = _ct.load_ct(ct_path)
-    screen = _ct.segment(ct_path, output_dir / "seg_total", "total", roi_subset=_SCREEN_ROIS, fast=True, **seg_kw)
-    m = {name: _ct.load_mask(screen.get(name), vol) for name in _SCREEN_ROIS}
-    brain = m["brain"]
-    lungs = _ct.union((m[k] for k in _ct.LUNG_LOBES), vol)
+
+    def need(masks: dict, name: str):
+        return _ct.require_mask(masks, name, vol, resample=rs)
 
     results: dict[str, Any] = {}
-    if "ich" in findings:
-        if brain.any():
-            bleed = _ct.segment(ct_path, output_dir / "seg_cerebral_bleed", "cerebral_bleed", **seg_kw)
-            results["ich"] = assess_ich(vol, _ct.load_mask(bleed.get("intracerebral_hemorrhage"), vol), brain, p)
-        else:
-            results["ich"] = assess_ich(vol, brain, brain, p)
-    if "pneumothorax" in findings:
-        if lungs.any():
-            cav = _ct.segment(ct_path, output_dir / "seg_trunk_cavities", "trunk_cavities", **seg_kw)
-            cavity = _ct.load_mask(cav.get("thoracic_cavity"), vol)
-            exclude = _ct.load_mask(cav.get("mediastinum"), vol) | m["trachea"] | m["esophagus"]
-            results["pneumothorax"] = assess_pneumothorax(vol, cavity, lungs, exclude, p)
-        else:
-            results["pneumothorax"] = {"status": "not_assessable", "reason": "lungs not in field of view"}
-    if "pe" in findings:
-        if lungs.any():
-            ves = _ct.segment(ct_path, output_dir / "seg_lung_vessels", "lung_vessels", **seg_kw)
-            results["pe"] = assess_pe(vol, _ct.load_mask(ves.get("lung_arteries"), vol), p)
-        else:
-            results["pe"] = {"status": "not_assessable", "reason": "lungs not in field of view"}
+    try:
+        screen = _ct.segment(ct_path, output_dir / "seg_total", "total", roi_subset=_SCREEN_ROIS, fast=True, **seg_kw)
+        m = {name: need(screen, name) for name in _SCREEN_ROIS}
+    except _ct.MaskError as exc:
+        # Without the screening masks no finding can be assessed: never fall back to empty masks.
+        results = {f: {"status": "not_assessable", "reason": f"screening segmentation: {exc}"} for f in findings}
+        m = None
+    if m is not None:
+        brain = m["brain"]
+        lungs = _ct.union((m[k] for k in _ct.LUNG_LOBES), vol)
 
-    for r in results.values():
+        def ich():
+            if not brain.any():
+                return {"status": "not_assessable", "reason": "brain not in field of view"}
+            bleed = _ct.segment(ct_path, output_dir / "seg_cerebral_bleed", "cerebral_bleed", **seg_kw)
+            return assess_ich(vol, need(bleed, "intracerebral_hemorrhage"), brain, p)
+
+        def pneumothorax():
+            if not lungs.any():
+                return {"status": "not_assessable", "reason": "lungs not in field of view"}
+            cav = _ct.segment(ct_path, output_dir / "seg_trunk_cavities", "trunk_cavities", **seg_kw)
+            exclude = need(cav, "mediastinum") | m["trachea"] | m["esophagus"]
+            return assess_pneumothorax(vol, need(cav, "thoracic_cavity"), lungs, exclude, p)
+
+        def pe():
+            if not lungs.any():
+                return {"status": "not_assessable", "reason": "lungs not in field of view"}
+            ves = _ct.segment(ct_path, output_dir / "seg_lung_vessels", "lung_vessels", **seg_kw)
+            return assess_pe(vol, need(ves, "lung_arteries"), p)
+
+        for name, fn in (("ich", ich), ("pneumothorax", pneumothorax), ("pe", pe)):
+            if name not in findings:
+                continue
+            try:
+                results[name] = fn()
+            except _ct.MaskError as exc:
+                results[name] = {"status": "not_assessable", "reason": str(exc)}
+
+    for name, r in results.items():
         r["validated"] = False
+        r["requires_validation"] = name in HEURISTIC_FINDINGS
+        if r["requires_validation"]:
+            r["validation_note"] = (
+                "HU-rule heuristic designed for this repo, never validated against a reference standard; "
+                "do not use as a negative/positive rule-out without local validation"
+            )
     out = {
         "module": "tc_critical",
         "findings": results,
         "any_flag": any(r["status"] == "flag" for r in results.values()),
+        "requires_validation": sorted(n for n, r in results.items() if r["requires_validation"]),
         "params": p,
         "requires_radiologist_review": True,
     }

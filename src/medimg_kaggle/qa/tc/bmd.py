@@ -83,9 +83,19 @@ def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: An
 
     per_level: dict[str, Any] = {}
     chosen = None
+    rs = bool(opts.get("resample_masks", False))
     for level in levels:
-        vert = _ct.load_mask(masks.get(level), vol)
+        try:
+            vert = _ct.require_mask(masks, level, vol, resample=rs)
+        except _ct.MissingMaskError as exc:
+            per_level[level] = {"status": "mask_missing", "reason": str(exc)}
+            continue
+        except _ct.MaskGeometryError as exc:
+            per_level[level] = {"status": "mask_geometry_mismatch", "reason": str(exc)}
+            continue
         if not vert.any():
+            # Valid empty segmentation: the vertebra is outside the field of view.
+            per_level[level] = {"status": "not_in_fov"}
             continue
         roi = trabecular_roi(vert, vol, float(opts.get("erosion_mm", 3.0)))
         n = int(roi.sum())
@@ -112,14 +122,19 @@ def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: An
         "requires_radiologist_review": True,
     }
     if chosen is None:
-        result.update(status="not_assessable", reason=f"none of {list(levels)} usable in the field of view")
+        reasons = {k: v["status"] for k, v in per_level.items()}
+        result.update(status="not_assessable", reason=f"no usable vertebra among {list(levels)}: {reasons}")
     else:
         hu = per_level[chosen]["mean_hu"]
         result.update(status="ok", level_used=chosen, trabecular_hu=hu, classification=classify(hu, o_hu, n_hu))
         if chosen != "vertebrae_L1":
             result["caveat_level"] = "thresholds were derived for L1; using an adjacent level"
-        aorta = _ct.load_mask(masks.get("aorta"), vol)
-        if aorta.any():
+        try:
+            aorta = _ct.require_mask(masks, "aorta", vol, resample=rs)
+        except _ct.MaskError as exc:
+            aorta = None
+            result["caveat_contrast"] = f"contrast phase not checked ({exc})"
+        if aorta is not None and aorta.any():
             aorta_hu = float(np.median(vol.data[aorta]))
             result["aorta_median_hu"] = round(aorta_hu, 1)
             if aorta_hu > 150:

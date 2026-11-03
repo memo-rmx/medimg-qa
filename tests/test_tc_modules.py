@@ -39,20 +39,45 @@ def _box(lo, hi, shape=SHAPE):
     return m
 
 
-class FakeTotalSeg:
-    """Stands in for TotalSegmentatorAdapter: writes the given masks per task."""
+#: Structures upstream writes per task with ml=False (one file each, even if empty).
+TASK_STRUCTURES = {
+    "lung_nodules": ["lung", "lung_nodules"],
+    "cerebral_bleed": ["intracerebral_hemorrhage"],
+    "trunk_cavities": ["abdominal_cavity", "thoracic_cavity", "pericardium", "mediastinum"],
+    "lung_vessels": ["lung_arteries", "lung_veins", "lung_airways", "lung_airways_wall"],
+    "coronary_arteries": ["coronary_arteries"],
+}
 
-    def __init__(self, masks_by_task: dict[str, dict[str, np.ndarray]]):
+
+class FakeTotalSeg:
+    """Stands in for TotalSegmentatorAdapter, mimicking upstream ml=False output.
+
+    Writes one file per structure of the task (``roi_subset`` for ``total``),
+    on the input CT's grid; structures without a given mask are written empty.
+    ``drop`` simulates missing outputs; ``mask_affine`` a grid mismatch.
+    """
+
+    def __init__(self, masks_by_task, drop=(), mask_affine=None):
         self.masks_by_task = masks_by_task
+        self.drop = set(drop)
+        self.mask_affine = mask_affine
         self.calls: list[dict] = []
 
     def run(self, input_path, output_dir, **opts):
         self.calls.append(opts)
+        task = opts["task"]
+        ref = nib.load(str(input_path))
+        affine = ref.affine if self.mask_affine is None else self.mask_affine
+        given = self.masks_by_task.get(task, {})
+        names = opts.get("roi_subset") or TASK_STRUCTURES.get(task) or list(given)
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
-        for name, m in self.masks_by_task.get(opts["task"], {}).items():
-            _save(m.astype(np.uint8), output_dir / f"{name}.nii.gz")
-        return RunResult(output_path=output_dir, metadata={"task": opts["task"]})
+        for name in set(names) | set(given):
+            if name in self.drop:
+                continue
+            m = given.get(name, np.zeros(ref.shape[:3], dtype=bool))
+            nib.save(nib.Nifti1Image(m.astype(np.uint8), affine), str(output_dir / f"{name}.nii.gz"))
+        return RunResult(output_path=output_dir, metadata={"task": task})
 
 
 # --------------------------------------------------------------------- registry
@@ -67,6 +92,116 @@ def test_tc_modules_registered_as_implemented(mid):
 def test_licensed_task_refused_by_default(tmp_path):
     with pytest.raises(PermissionError):
         _ct.segment(tmp_path / "x.nii.gz", tmp_path, "coronary_arteries", adapter=FakeTotalSeg({}))
+
+
+@pytest.mark.parametrize("key", [None, "", "   "])
+def test_allow_licensed_requires_license_number(tmp_path, key):
+    fake = FakeTotalSeg({})
+    with pytest.raises(PermissionError, match="license_number"):
+        _ct.segment(tmp_path / "x.nii.gz", tmp_path, "coronary_arteries", allow_licensed=True, license_number=key, adapter=fake)
+    assert fake.calls == []  # refused before running anything
+
+
+def test_allow_licensed_with_key_runs_and_open_tasks_never_get_key(tmp_path):
+    ct = _save(np.zeros((6, 6, 6)), tmp_path / "ct.nii.gz")
+    fake = FakeTotalSeg({})
+    _ct.segment(ct, tmp_path / "a", "coronary_arteries", allow_licensed=True, license_number="aca_123", adapter=fake)
+    assert fake.calls[-1]["license_number"] == "aca_123"
+    _ct.segment(ct, tmp_path / "b", "total", roi_subset=["heart"], license_number="aca_123", adapter=fake)
+    assert fake.calls[-1]["license_number"] is None
+
+
+def test_cac_coronary_with_license_runs(tmp_path):
+    ct = np.full(SHAPE, 40.0)
+    heart = _ball((20, 20, 20), 8)
+    cor = _box((27, 20, 18), (29, 22, 21))
+    ct[cor] = 500.0
+    path = _save(ct, tmp_path / "ct.nii.gz")
+    fake = FakeTotalSeg({"total": {"heart": heart}, "coronary_arteries": {"coronary_arteries": cor}})
+    out = cac.run(path, tmp_path / "o", adapter=fake, region="coronary", allow_licensed=True, license_number="aca_1")
+    assert out["status"] == "ok" and out["agatston_score"] > 0
+    assert out["requires_validation"] is False
+    with pytest.raises(PermissionError, match="license_number"):
+        cac.run(path, tmp_path / "o2", adapter=fake, region="coronary", allow_licensed=True)
+
+
+# --------------------------------------------------------------------- mask geometry / missing
+def _ct_and_mask(tmp_path, mask_affine, mask_shape=(10, 10, 10)):
+    ct = _save(np.zeros((10, 10, 10)), tmp_path / "ct.nii.gz")
+    m = np.zeros(mask_shape, dtype=np.uint8)
+    m[2:5, 2:5, 2:5] = 1
+    mp = tmp_path / "m.nii.gz"
+    nib.save(nib.Nifti1Image(m, mask_affine), str(mp))
+    return _ct.load_ct(ct), mp
+
+
+def test_load_mask_same_grid_ok(tmp_path):
+    vol, mp = _ct_and_mask(tmp_path, np.eye(4))
+    assert _ct.load_mask(mp, vol).sum() == 27
+
+
+@pytest.mark.parametrize(
+    "affine,match",
+    [
+        (np.diag([2.0, 1.0, 1.0, 1.0]), "spacing"),
+        (np.diag([-1.0, 1.0, 1.0, 1.0]), "orientation"),
+        (np.array([[1, 0, 0, 5.0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]), "affine"),
+    ],
+)
+def test_load_mask_rejects_same_shape_different_grid(tmp_path, affine, match):
+    vol, mp = _ct_and_mask(tmp_path, affine)
+    with pytest.raises(_ct.MaskGeometryError, match=match):
+        _ct.load_mask(mp, vol)
+
+
+def test_load_mask_rejects_shape_and_explicit_resample(tmp_path):
+    # Mask on a 2 mm grid covering the same field of view as the 1 mm CT.
+    vol, mp = _ct_and_mask(tmp_path, np.diag([2.0, 2.0, 2.0, 1.0]), mask_shape=(5, 5, 5))
+    with pytest.raises(_ct.MaskGeometryError, match="shape"):
+        _ct.load_mask(mp, vol)
+    res = _ct.load_mask(mp, vol, resample=True)
+    assert res.shape == vol.data.shape and res.any()
+
+
+def test_missing_mask_raises_but_empty_mask_is_valid(tmp_path):
+    vol, mp = _ct_and_mask(tmp_path, np.eye(4))
+    with pytest.raises(_ct.MissingMaskError):
+        _ct.load_mask(tmp_path / "nope.nii.gz", vol)
+    with pytest.raises(_ct.MissingMaskError):
+        _ct.load_mask(None, vol)
+    empty = tmp_path / "empty.nii.gz"
+    nib.save(nib.Nifti1Image(np.zeros((10, 10, 10), np.uint8), np.eye(4)), str(empty))
+    assert not _ct.load_mask(empty, vol).any()
+
+
+def test_modules_report_missing_masks_as_not_assessable(tmp_path):
+    ct, cavity, lung_r, lung_l, med = _chest_phantom()
+    path = _save(ct, tmp_path / "ct.nii.gz")
+    masks = {
+        "total": {"lung_upper_lobe_right": lung_r, "lung_upper_lobe_left": lung_l},
+        "trunk_cavities": {"thoracic_cavity": cavity, "mediastinum": med},
+    }
+    out = critical.run(path, tmp_path / "c", adapter=FakeTotalSeg(masks, drop={"thoracic_cavity"}))
+    assert out["findings"]["pneumothorax"]["status"] == "not_assessable"
+    assert "missing" in out["findings"]["pneumothorax"]["reason"]
+    out = critical.run(path, tmp_path / "c2", adapter=FakeTotalSeg(masks, drop={"brain"}))
+    assert {r["status"] for r in out["findings"].values()} == {"not_assessable"}
+    out = lung_nodules.run(path, tmp_path / "n", adapter=FakeTotalSeg({}, drop={"lung_nodules"}))
+    assert out["status"] == "not_assessable" and out["nodules"] == []
+    out = cac.run(path, tmp_path / "k", adapter=FakeTotalSeg({"total": {"heart": _ball((20, 20, 20), 8)}}, drop={"aorta"}))
+    assert out["status"] == "not_assessable" and "aorta" in out["reason"]
+    out = bmd.run(path, tmp_path / "b", adapter=FakeTotalSeg({}, drop={"vertebrae_L1"}))
+    assert out["status"] == "not_assessable"
+    assert out["levels"]["vertebrae_L1"]["status"] == "mask_missing"
+    assert out["levels"]["vertebrae_T12"]["status"] == "not_in_fov"
+
+
+def test_modules_report_grid_mismatch_as_not_assessable(tmp_path):
+    path = _save(np.full(SHAPE, -850.0), tmp_path / "ct.nii.gz")
+    shifted = np.diag([1.0, 1.0, 1.0, 1.0])
+    shifted[0, 3] = 3.0
+    out = lung_nodules.run(path, tmp_path / "n", adapter=FakeTotalSeg({}, mask_affine=shifted))
+    assert out["status"] == "not_assessable" and "affine" in out["reason"]
 
 
 def test_adapter_forwards_roi_subset(tmp_path, monkeypatch):
@@ -207,6 +342,9 @@ def test_tc_critical_flags_right_pneumothorax_and_no_ich_without_brain(tmp_path)
     assert f["pneumothorax"]["flagged_sides"] == ["right"]
     assert f["pe"]["status"] == "flag" and f["pe"]["n_filling_defects"] >= 1
     assert out["any_flag"] and all(r["validated"] is False for r in f.values())
+    assert f["pneumothorax"]["requires_validation"] is True and f["pe"]["requires_validation"] is True
+    assert f["ich"]["requires_validation"] is False
+    assert out["requires_validation"] == ["pe", "pneumothorax"]
     assert "cerebral_bleed" not in [c["task"] for c in fake.calls]
 
 
@@ -281,7 +419,8 @@ def test_tc_cac_heart_region_excludes_aorta_and_bone(tmp_path):
     assert out["status"] == "ok"
     # 3 slices x 4 mm2 x weight 4, scaled by 1 mm / 3 mm = 16
     assert out["agatston_score"] == pytest.approx(16.0)
-    assert out["validated"] is False
+    assert out["validated"] is False and out["requires_validation"] is True
+    assert "proxy" in out["validation_note"]
     assert "roi_subset" in fake.calls[0] and "heart" in fake.calls[0]["roi_subset"]
 
 
@@ -329,3 +468,39 @@ def test_tc_bmd_falls_back_to_t12_and_not_assessable(tmp_path):
     assert "caveat_level" in out
     none = bmd.run(path, tmp_path / "o2", adapter=FakeTotalSeg({}))
     assert none["status"] == "not_assessable"
+
+
+# --------------------------------------------------------------------- catalog license contract
+_HEDGE = ("unknown", "verify", "confirm", "unverified", "tentative")
+TC_LICENSE_IDS = ["totalsegmentator", "lung-nodule", "rsna_ich", "rsna_pe", "coronary_calcium", "opportunistic_bmd"]
+
+
+@pytest.mark.parametrize("model_id", TC_LICENSE_IDS)
+def test_tc_catalog_license_source_contract(model_id):
+    """Mirrors common_license_audit: license_source = list of http(s) URLs + license_verified date."""
+    import re
+
+    from medimg_kaggle.catalog import get_model
+
+    entry = get_model(model_id)
+    src = entry.get("license_source")
+    assert isinstance(src, list) and src, model_id
+    assert all(isinstance(u, str) and re.fullmatch(r"https://\S+", u) for u in src), src
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(entry.get("license_verified", ""))), model_id
+    if entry["license_flags"] == ["none"]:
+        text = str(entry["license_weights"]).lower()
+        assert not any(re.search(rf"\b{h}\b", text) for h in _HEDGE), (model_id, text)
+
+
+def test_tc_modules_do_not_depend_on_unvetted_rsna_models():
+    for mid in ("tc_lung_nodules", "tc_critical", "tc_cac", "tc_bmd"):
+        assert not {"rsna_ich", "rsna_pe", "rsna_pneumothorax"} & set(get_module(mid)["models"])
+
+
+def test_tc_cac_gated_model_is_optional_only():
+    from medimg_kaggle.catalog import get_model
+
+    mod = get_module("tc_cac")
+    assert "coronary_calcium" not in mod["models"]
+    assert mod["optional_models"] == ["coronary_calcium"]
+    assert "gated" in get_model("coronary_calcium")["license_flags"]

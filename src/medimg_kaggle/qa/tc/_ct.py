@@ -60,13 +60,39 @@ def ndimage():
     return ndi
 
 
+class MaskError(RuntimeError):
+    """Base class for segmentation-mask problems (never silently replaced by zeros)."""
+
+
+class MissingMaskError(MaskError):
+    """The expected TotalSegmentator output file does not exist.
+
+    Distinct from a *valid empty* segmentation: upstream (ml=False) writes one
+    file per requested structure even when nothing was found, so a missing
+    file means the run failed or the wrong task/ROI was used.
+    """
+
+
+class MaskGeometryError(MaskError):
+    """Mask and CT do not share the same voxel grid (shape/affine/orientation/spacing)."""
+
+
+#: Max allowed affine difference (mm) between CT and mask grids.
+AFFINE_ATOL_MM = 1e-3
+
+
 @dataclass
 class Volume:
-    """A canonical (RAS) volume: ``data[x, y, z]``, ``spacing`` in mm, ``affine`` voxel->world mm."""
+    """A canonical (RAS) volume: ``data[x, y, z]``, ``spacing`` in mm, ``affine`` voxel->world mm.
+
+    ``source`` keeps the original (non-canonical) nibabel image so masks can
+    be checked against, or explicitly resampled onto, the native CT grid.
+    """
 
     data: Any
     spacing: tuple[float, float, float]
     affine: Any
+    source: Any = None
 
     @property
     def voxel_volume_mm3(self) -> float:
@@ -102,26 +128,68 @@ def prepare_ct(study_path: Path | str, work_dir: Path | str) -> Path:
     raise ValueError(f"unsupported CT input (expected NIfTI file or DICOM directory): {study_path}")
 
 
-def _load(path: Path | str) -> Volume:
+def _canonical(img) -> Volume:
     nib = _nib()
-    img = nib.as_closest_canonical(nib.load(str(path)))
-    zooms = tuple(float(z) for z in img.header.get_zooms()[:3])
-    return Volume(data=img.get_fdata(dtype="float32"), spacing=zooms, affine=img.affine)
+    can = nib.as_closest_canonical(img)
+    zooms = tuple(float(z) for z in can.header.get_zooms()[:3])
+    return Volume(data=can.get_fdata(dtype="float32"), spacing=zooms, affine=can.affine, source=img)
 
 
 def load_ct(path: Path | str) -> Volume:
-    return _load(path)
+    return _canonical(_nib().load(str(path)))
 
 
-def load_mask(path: Path | str | None, like: Volume) -> Any:
-    """Boolean mask aligned with ``like``; an all-False mask if the file is missing."""
+def geometry_mismatches(img, ref) -> list[str]:
+    """Differences between two images' native grids (empty list = same grid)."""
     np = _np()
+    nib = _nib()
+    issues = []
+    if tuple(img.shape[:3]) != tuple(ref.shape[:3]):
+        issues.append(f"shape {tuple(img.shape[:3])} != {tuple(ref.shape[:3])}")
+    a, b = nib.aff2axcodes(img.affine), nib.aff2axcodes(ref.affine)
+    if a != b:
+        issues.append(f"orientation {''.join(a)} != {''.join(b)}")
+    za = np.asarray(img.header.get_zooms()[:3], dtype=float)
+    zb = np.asarray(ref.header.get_zooms()[:3], dtype=float)
+    if not np.allclose(za, zb, atol=AFFINE_ATOL_MM):
+        issues.append(f"spacing {za.round(4).tolist()} != {zb.round(4).tolist()}")
+    if not np.allclose(img.affine, ref.affine, atol=AFFINE_ATOL_MM):
+        issues.append("affine differs (origin/direction)")
+    return issues
+
+
+def load_mask(path: Path | str | None, like: Volume, *, resample: bool = False) -> Any:
+    """Boolean mask on the canonical grid of ``like``.
+
+    Raises ``MissingMaskError`` if the file does not exist and
+    ``MaskGeometryError`` if its native grid (shape, orientation, spacing,
+    affine) differs from the CT's. With ``resample=True`` a mismatching mask is
+    instead resampled explicitly onto the CT grid (nearest neighbour).
+    An existing all-zero file is a valid *empty* segmentation.
+    """
     if path is None or not Path(path).exists():
-        return np.zeros(like.data.shape, dtype=bool)
-    m = _load(path)
-    if m.data.shape != like.data.shape:
-        raise RuntimeError(f"mask {path} shape {m.data.shape} != CT shape {like.data.shape}")
-    return m.data > 0.5
+        raise MissingMaskError(f"segmentation output missing: {path}")
+    nib = _nib()
+    img = nib.load(str(path))
+    ref = like.source
+    if ref is None:
+        raise MaskGeometryError("reference CT volume has no source image; load it with load_ct()")
+    issues = geometry_mismatches(img, ref)
+    if issues:
+        if not resample:
+            raise MaskGeometryError(f"mask {path} is not on the CT grid: {'; '.join(issues)}")
+        from nibabel.processing import resample_from_to
+
+        img = resample_from_to(img, ref, order=0)
+    return _canonical(img).data > 0.5
+
+
+def require_mask(masks: dict[str, Path], name: str, like: Volume, *, resample: bool = False) -> Any:
+    """``load_mask`` for a structure expected in a ``segment()`` result."""
+    path = masks.get(name)
+    if path is None:
+        raise MissingMaskError(f"segmentation output missing for structure {name!r}")
+    return load_mask(path, like, resample=resample)
 
 
 def union(masks: Iterable[Any], like: Volume) -> Any:
@@ -145,12 +213,20 @@ def segment(
     adapter: Any = None,
 ) -> dict[str, Path]:
     """Run TotalSegmentator ``task`` with per-structure outputs; return {name: path}."""
-    if task not in OPEN_TASKS and not allow_licensed:
-        raise PermissionError(
-            f"TotalSegmentator task {task!r} is not Apache-2.0 'open'; it needs a (free non-commercial "
-            "or commercial) license from the University of Basel. Pass allow_licensed=True and "
-            "license_number=... only after verifying the license terms."
-        )
+    if task not in OPEN_TASKS:
+        if not allow_licensed:
+            raise PermissionError(
+                f"TotalSegmentator task {task!r} is not Apache-2.0 'open'; it needs a (free non-commercial "
+                "or commercial) license from the University of Basel. Pass allow_licensed=True and "
+                "license_number=... only after verifying the license terms."
+            )
+        if not license_number or not str(license_number).strip():
+            raise PermissionError(
+                f"allow_licensed=True for task {task!r} requires an explicit license_number "
+                "(TotalSegmentator license key, e.g. 'aca_...'); none was given."
+            )
+    elif license_number:
+        license_number = None  # never forward a license key to open tasks
     if adapter is None:
         from ...adapters.totalsegmentator import TotalSegmentatorAdapter
 

@@ -207,8 +207,13 @@ def detect(
     min_diameter_mm: float = DEFAULT_MIN_DIAMETER_MM,
     score_threshold: float = 0.5,
     adapter: Any = None,
+    resample_masks: bool = False,
 ) -> dict[str, Any]:
-    """Detect nodules in one study. Returns {nodules, lung_centroid_mm, backend}."""
+    """Detect nodules in one study. Returns {nodules, lung_centroid_mm, backend}.
+
+    Raises ``_ct.MaskError`` when a segmentation output is missing or not on
+    the CT grid; ``run`` turns that into ``status: not_assessable``.
+    """
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     ct_path = _ct.prepare_ct(study_path, output_dir)
@@ -216,8 +221,8 @@ def detect(
     if backend == "totalseg":
         masks = _ct.segment(ct_path, output_dir / "seg_lung_nodules", "lung_nodules", device=device, adapter=adapter)
         vol = _ct.load_ct(ct_path)
-        nod_mask = _ct.load_mask(masks.get("lung_nodules"), vol)
-        lung = _ct.load_mask(masks.get("lung"), vol)
+        nod_mask = _ct.require_mask(masks, "lung_nodules", vol, resample=resample_masks)
+        lung = _ct.require_mask(masks, "lung", vol, resample=resample_masks)
         nodules = nodules_from_mask(nod_mask, vol, min_diameter_mm=min_diameter_mm)
         lung_ref = vol.world(_ct.ndimage().center_of_mass(lung)) if lung.any() else None
     elif backend == "monai":
@@ -262,19 +267,22 @@ def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: An
         min_diameter_mm=float(opts.get("min_diameter_mm", DEFAULT_MIN_DIAMETER_MM)),
         score_threshold=float(opts.get("score_threshold", 0.5)),
         adapter=opts.get("adapter"),
+        resample_masks=bool(opts.get("resample_masks", False)),
     )
-    current = detect(study_path, output_dir / "current", **common)
+    result: dict[str, Any] = {"module": "tc_lung_nodules", "requires_radiologist_review": True}
+    try:
+        current = detect(study_path, output_dir / "current", **common)
+    except _ct.MaskError as exc:
+        result.update(status="not_assessable", reason=str(exc), backend=common["backend"], nodules=[], n_nodules=0)
+        return _write(result, output_dir)
+    result.update(status="ok", **current, n_nodules=len(current["nodules"]))
 
     prior = _load_prior(opts.get("prior_nodules"))
     if prior is None and opts.get("prior_path"):
-        prior = detect(opts["prior_path"], output_dir / "prior", **common)
-
-    result: dict[str, Any] = {
-        "module": "tc_lung_nodules",
-        **current,
-        "n_nodules": len(current["nodules"]),
-        "requires_radiologist_review": True,
-    }
+        try:
+            prior = detect(opts["prior_path"], output_dir / "prior", **common)
+        except _ct.MaskError as exc:
+            result["follow_up"] = {"status": "not_assessable", "reason": f"prior study: {exc}"}
     if prior is not None:
         result["follow_up"] = compare_with_prior(
             current["nodules"],
@@ -285,6 +293,12 @@ def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: An
             growth_threshold_mm=float(opts.get("growth_threshold_mm", DEFAULT_GROWTH_MM)),
             interval_days=opts.get("interval_days"),
         )
+        result["follow_up"]["status"] = "ok"
+    return _write(result, output_dir)
+
+
+def _write(result: dict[str, Any], output_dir: Path) -> dict[str, Any]:
+    output_dir.mkdir(parents=True, exist_ok=True)
     out = output_dir / "lung_nodules.json"
     out.write_text(json.dumps(result, indent=2))
     result["output_path"] = str(out)

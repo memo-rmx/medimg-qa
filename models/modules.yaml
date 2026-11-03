@@ -12,6 +12,8 @@
 #   status: implemented | stub
 #   models: list of models/catalog/*.yaml ids this module uses (empty list
 #           for rule-based modules that need no learned model)
+#   optional_models: (optional) catalog ids used only on explicit opt-in,
+#           e.g. license-gated weights; not needed for the default run
 #   description: one-line summary of what the module checks/produces
 
 modules:
@@ -41,7 +43,9 @@ modules:
     modality: tc
     priority: P1
     status: implemented
-    models: [totalsegmentator, coronary_calcium]
+    models: [totalsegmentator]
+    # Opt-in only (license-gated TotalSegmentator coronary_arteries, needs a license_number):
+    optional_models: [coronary_calcium]
     description: Agatston-like coronary artery calcium score on non-contrast CT (heart-region proxy by default; license-gated coronary_arteries task only on request).
 
   - id: tc_bmd

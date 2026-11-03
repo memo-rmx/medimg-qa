@@ -149,7 +149,7 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
 | `tc_organ_volumes` | tc | P1 | implemented | totalsegmentator |
 | `tc_lung_nodules` | tc | P1 | implemented | totalsegmentator, lung-nodule |
 | `tc_critical` | tc | P1 | implemented | totalsegmentator |
-| `tc_cac` | tc | P1 | implemented | totalsegmentator, coronary_calcium |
+| `tc_cac` | tc | P1 | implemented | totalsegmentator (opcional con licencia: coronary_calcium) |
 | `tc_bmd` | tc | P1 | implemented | totalsegmentator, opportunistic_bmd |
 | `rx_chest` | rx | P1 | implemented | torchxrayvision |
 | `common_technical_qa` | common | P1 | implemented | — |

@@ -5,6 +5,11 @@
 # commercial or clinical use. license_flags: non_commercial | gated | custom
 # | none (none = permissive OSI license such as Apache-2.0/MIT/BSD with no
 # extra restriction known).
+# license_source: list of https URLs of the upstream LICENSE / model card /
+# README the weight terms were read from (contract of common_license_audit);
+# license_verified: date of that check (YYYY-MM-DD). Upstream files were read
+# through raw.githubusercontent.com; huggingface.co, kaggle.com and rsna.org
+# were not reachable from the verification environment.
 
 models:
   - id: totalsegmentator
@@ -24,7 +29,10 @@ models:
       tissue_types, brain_structures, face, coronary_arteries, aortic_sinuses
       and others; brain_aneurysm is CC BY-NC 4.0. Upstream marks several open
       subtasks (*) as trained on small datasets / less robust.
-    license_source: https://github.com/wasserth/TotalSegmentator#subtasks (README "Subtasks", checked 2026-11-03)
+    license_source:
+      - https://github.com/wasserth/TotalSegmentator/blob/master/README.md#subtasks
+      - https://github.com/wasserth/TotalSegmentator/blob/master/LICENSE
+    license_verified: "2026-11-03"
     license_flags: [custom]
     approx_vram_gb: unknown
     pip_install: pip install TotalSegmentator
@@ -122,7 +130,11 @@ models:
       Apache-2.0 (bundle LICENSE file and README "License" section, Copyright
       MONAI Consortium). Trained on LUNA16, derived from LIDC-IDRI (TCIA,
       CC BY 3.0); dataset attribution applies.
-    license_source: https://github.com/Project-MONAI/model-zoo/tree/dev/models/lung_nodule_ct_detection (LICENSE + docs/README.md + configs/metadata.json, checked 2026-11-03)
+    license_source:
+      - https://github.com/Project-MONAI/model-zoo/blob/dev/models/lung_nodule_ct_detection/LICENSE
+      - https://github.com/Project-MONAI/model-zoo/blob/dev/models/lung_nodule_ct_detection/docs/README.md
+      - https://github.com/Project-MONAI/model-zoo/blob/dev/models/lung_nodule_ct_detection/configs/metadata.json
+    license_verified: "2026-11-03"
     license_flags: [none]
     approx_vram_gb: unknown
     pip_install: "pip install 'monai[all]'"
@@ -217,11 +229,19 @@ models:
     upstream_repo: "unknown (many independent solutions from the 2019 RSNA Kaggle competition; no single canonical maintained repo)"
     weights_source: unknown
     license_code: unknown (per-repo; Kaggle competition solutions are typically published under whatever license the author chose, often none declared)
-    license_weights: unknown
+    license_weights: >-
+      unknown - none of the checked solution repositories has a LICENSE file in
+      its root (no license = all rights reserved) and none states weight terms;
+      the RSNA ICH competition data has its own data-use terms (not read: the
+      Kaggle/RSNA pages were not reachable from the verification environment).
     license_flags: [custom]
     approx_vram_gb: unknown
     pip_install: unknown
-    license_source: "checked 2026-11-03: github.com/appian42/kaggle-rsna-intracranial-hemorrhage, github.com/darraghdog/rsna and github.com/wdddddd/RSNA2019_Intracranial-Hemorrhage-Detection have no LICENSE file in the repository root (no license = all rights reserved); the RSNA ICH dataset has its own competition/data-use terms"
+    license_source:
+      - https://github.com/appian42/kaggle-rsna-intracranial-hemorrhage
+      - https://github.com/darraghdog/rsna
+      - https://github.com/wdddddd/RSNA2019_Intracranial-Hemorrhage-Detection
+    license_verified: "2026-11-03"
     notes: >
       NOT used by default. tc_critical's ICH flag uses the Apache-2.0
       TotalSegmentator cerebral_bleed subtask instead (intraparenchymal
@@ -236,11 +256,18 @@ models:
     upstream_repo: "unknown (2020 RSNA-STR Kaggle competition; no single canonical maintained repo)"
     weights_source: unknown
     license_code: unknown (per-repo)
-    license_weights: unknown
+    license_weights: >-
+      unknown - no official 1st-place repository was found; the checked
+      yuval6957/RSNA2020_final solution ships a GPL-3.0 LICENSE covering code
+      only, with no weight terms; the RSNA-STR PE competition data has its own
+      data-use terms (not read: Kaggle/RSNA pages unreachable from the
+      verification environment).
     license_flags: [custom]
     approx_vram_gb: unknown
     pip_install: unknown
-    license_source: "checked 2026-11-03: no official 1st-place repo found; github.com/yuval6957/RSNA2020_final ships a GPL-3.0 LICENSE (code only; weight terms unknown); RSNA-STR PE dataset has its own data-use terms"
+    license_source:
+      - https://github.com/yuval6957/RSNA2020_final/blob/master/LICENSE
+    license_verified: "2026-11-03"
     notes: >
       NOT used by default; same licensing caveats as rsna_ich. tc_critical's
       PE flag is a transparent HU heuristic (low-attenuation filling defects
@@ -255,7 +282,10 @@ models:
     weights_source: "default: TotalSegmentator total task (heart, aorta, bones; Apache-2.0). Optional: coronary_arteries subtask, license-gated (free non-commercial academic license or paid commercial license from the University of Basel)"
     license_code: Apache-2.0 (TotalSegmentator code; scoring code is part of this repo)
     license_weights: "total task Apache-2.0; coronary_arteries task requires a TotalSegmentator license (non-commercial academic license free; commercial license on request)"
-    license_source: https://github.com/wasserth/TotalSegmentator#subtasks (coronary_arteries is listed under "Available with a license", checked 2026-11-03)
+    license_source:
+      - https://github.com/wasserth/TotalSegmentator/blob/master/README.md#subtasks
+      - https://github.com/wasserth/TotalSegmentator/blob/master/LICENSE
+    license_verified: "2026-11-03"
     license_flags: [custom, gated]
     approx_vram_gb: unknown
     pip_install: pip install TotalSegmentator scipy
@@ -276,7 +306,10 @@ models:
     weights_source: TotalSegmentator total task weights (downloaded on first use)
     license_code: Apache-2.0 (TotalSegmentator code; HU rule is part of this repo)
     license_weights: Apache-2.0 (TotalSegmentator total task)
-    license_source: https://github.com/wasserth/TotalSegmentator#subtasks (checked 2026-11-03)
+    license_source:
+      - https://github.com/wasserth/TotalSegmentator/blob/master/README.md#subtasks
+      - https://github.com/wasserth/TotalSegmentator/blob/master/LICENSE
+    license_verified: "2026-11-03"
     license_flags: [none]
     approx_vram_gb: unknown
     pip_install: pip install TotalSegmentator scipy
