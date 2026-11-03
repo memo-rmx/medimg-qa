@@ -9,6 +9,16 @@ from typing import Any
 from ..adapters.totalsegmentator import TotalSegmentatorAdapter
 
 
+def _upstream_label_names(task: str) -> dict[int, str]:
+    """Label id -> organ name from the installed TotalSegmentator, or {} if unavailable."""
+    try:
+        from totalsegmentator.map_to_binary import class_map
+    except Exception:  # noqa: BLE001 - package absent/mocked: fall back to label_<n>
+        return {}
+    names = class_map.get(task) or {}
+    return {int(k): str(v) for k, v in names.items()}
+
+
 def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: Any) -> dict[str, Any]:
     """Run TotalSegmentator (multilabel) and compute cm3 volumes per label.
 
@@ -37,6 +47,9 @@ def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: An
     img = nib.load(str(seg_path))
     data = img.get_fdata()
     voxel_volume_mm3 = float(np.prod(img.header.get_zooms()[:3]))
+
+    if not label_names:
+        label_names = _upstream_label_names(result.metadata.get("task", "total"))
 
     labels, counts = np.unique(data.astype(int), return_counts=True)
     volumes_cm3: dict[str, float] = {}

@@ -13,8 +13,30 @@ from typing import Any
 from .base import Adapter, RunResult
 
 
+#: Plain image formats accepted besides DICOM (e.g. public PNG/JPG chest X-ray samples).
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
+
+
+def _load_image_file(input_path: Path):
+    """Load a PNG/JPG radiograph as a 2D float32 grayscale array."""
+    import numpy as np
+
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise RuntimeError("Pillow is not installed. Install with `pip install pillow`.") from exc
+
+    with Image.open(input_path) as im:
+        if im.mode not in ("I", "I;16", "I;16B", "F", "L"):
+            im = im.convert("L")
+        return np.asarray(im, dtype=np.float32)
+
+
 def _load_pixel_array(input_path: Path):
     import numpy as np
+
+    if input_path.is_file() and input_path.suffix.lower() in IMAGE_SUFFIXES:
+        return _load_image_file(input_path)
 
     try:
         import pydicom
@@ -62,8 +84,13 @@ class RxChestAdapter(Adapter):
 
         weights = opts.get("weights", "densenet121-res224-all")
         model = opts.get("model") or xrv.models.DenseNet(weights=weights)
+        # "cpu" (default) keeps the previous behavior; pass device="cuda" to use a GPU.
+        device = str(opts.get("device") or "cpu")
         with torch.no_grad():
             tensor = torch.from_numpy(img).unsqueeze(0).float()
+            if device != "cpu":
+                model = model.to(device)
+                tensor = tensor.to(device)
             outputs = model(tensor)
         probs = outputs[0].detach().cpu().numpy().tolist()
         pathologies = dict(zip(model.pathologies, probs))
@@ -73,6 +100,7 @@ class RxChestAdapter(Adapter):
 
         metadata = {
             "weights": weights,
+            "device": device,
             "pathologies": pathologies,
             "upstream": "https://github.com/mlmed/torchxrayvision",
         }

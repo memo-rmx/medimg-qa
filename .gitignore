@@ -4,3 +4,4 @@ __pycache__/
 *.egg-info/
 jobs/
 .pytest_cache/
+smoke_out/
