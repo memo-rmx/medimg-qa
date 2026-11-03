@@ -13,7 +13,9 @@ four standard views (L-CC, R-CC, L-MLO, R-MLO) **strictly**:
   or ``None`` to exclude) or opts in with ``ignore_nonstandard=True``.
 
 Results only carry keyed pseudonyms (see ``medimg_kaggle.pseudonym``), never
-paths, PatientID or UIDs. Also offers numpy preprocessing, a license gate
+paths, PatientID or UIDs, in the common-contract shape
+``identity: {"patient_pseudo_id", "study_pseudo_id"}`` (docs/contrato_comun.md).
+Also offers numpy preprocessing, a license gate
 compatible with ``qa.license_audit`` and a safe ``torch.load``.
 
 Tests only ever use synthetic data: never feed real patient data here.
@@ -27,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
-from ..pseudonym import key_id, pseudonymize
+from ..pseudonym import PREFIXES, pseudonymization_info, pseudonymize
 
 #: The four standard screening views, in the order the NYU density model expects.
 VIEWS = ("L-CC", "R-CC", "L-MLO", "R-MLO")
@@ -54,14 +56,14 @@ class LicenseRestrictedError(PermissionError):
 class MgImage:
     view: str  # one of VIEWS
     pixels: Any  # 2D float32 numpy array (higher = denser tissue)
-    image_id: str  # keyed pseudonym of the SOPInstanceUID / relative path
+    image_id: str  # keyed pseudonym (``file-…``) of the path relative to the study
 
 
 @dataclass
 class MgStudy:
     views: dict[str, MgImage]
-    patient_pid: str
-    study_pid: str
+    patient_pseudo_id: str
+    study_pseudo_id: str
     pseudonym_key_id: str
     excluded: int = 0  # non-standard images skipped via ignore_nonstandard / overrides
     study_date: str = field(default="", repr=False)  # in-memory only, never serialized
@@ -78,10 +80,14 @@ class MgStudy:
     def __len__(self) -> int:
         return len(self.views)
 
-    def identity(self) -> dict[str, Any]:
-        """Pseudonymous identity block to embed in result JSONs."""
-        return {"patient_pid": self.patient_pid, "study_pid": self.study_pid,
-                "pseudonym_key_id": self.pseudonym_key_id}
+    def identity(self) -> dict[str, str]:
+        """Common-contract identity block: exactly patient_pseudo_id / study_pseudo_id."""
+        return {"patient_pseudo_id": self.patient_pseudo_id, "study_pseudo_id": self.study_pseudo_id}
+
+    def export_ids(self) -> dict[str, Any]:
+        """``identity`` + ``pseudonymization`` blocks to embed in result JSONs."""
+        return {"identity": self.identity(),
+                "pseudonymization": {**pseudonymization_info(), "key_id": self.pseudonym_key_id}}
 
 
 # --- licenses ------------------------------------------------------------------
@@ -287,7 +293,7 @@ def load_study(
     excluded = 0
     for rel, f, ds in headers:
         sop = str(ds.get("SOPInstanceUID", "") or "")
-        image_id = pseudonymize(sop or f"{study_uid}/{rel}", "img")
+        image_id = pseudonymize(rel, PREFIXES["file"])
         if rel in overrides or (sop and sop in overrides):
             view = overrides[rel] if rel in overrides else overrides[sop]
             if view is None:
@@ -322,9 +328,9 @@ def load_study(
     study_date = str(headers[0][2].get("StudyDate", "") or "")
     return MgStudy(
         views={v: views[v] for v in VIEWS if v in views},
-        patient_pid=pseudonymize(patient_id, "patient"),
-        study_pid=pseudonymize(study_uid, "study"),
-        pseudonym_key_id=key_id(),
+        patient_pseudo_id=pseudonymize(patient_id, PREFIXES["patient"]),
+        study_pseudo_id=pseudonymize(study_uid, PREFIXES["study"]),
+        pseudonym_key_id=pseudonymization_info()["key_id"],
         excluded=excluded,
         study_date=study_date,
     )

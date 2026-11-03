@@ -7,9 +7,12 @@ by a qualified radiologist. Inputs must be de-identified.
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
+
+from ..pseudonym import pseudonymization_info
 
 #: Options consumed here that must not be forwarded to adapters.
 _RUNNER_OPTS = ("order",)
@@ -125,37 +128,81 @@ def compare_density(current: dict[str, Any] | None, prior: dict[str, Any] | None
             "change": "increased" if delta > 0 else "decreased" if delta < 0 else "unchanged", "delta": delta}
 
 
-_IDENTITY_KEYS = ("patient_pid", "study_pid", "pseudonym_key_id")
+#: Same identity keys as the common contract (qa/contract.py on the common branch).
+IDENTITY_KEYS = ("patient_pseudo_id", "study_pseudo_id")
+_RAW_UID_RE = re.compile(r"^\d+(\.\d+)+$")
 
 
-def _identity(summary: dict[str, Any], label: str) -> dict[str, str]:
-    """Pseudonymous identity of a summary; mass_calc and density parts must agree."""
+def _identity_of(part: dict[str, Any], label: str) -> tuple[tuple[str, str], str | None]:
+    """Validated ``identity`` block of one result (+ the key fingerprint, if any)."""
+    from .mg_common import PatientMismatchError
+
+    block = part.get("identity")
+    if not isinstance(block, dict):
+        raise PatientMismatchError(
+            f"{label} result has no identity block (patient_pseudo_id/study_pseudo_id): "
+            "cannot verify it is the same patient"
+        )
+    values = []
+    for key in IDENTITY_KEYS:
+        value = block.get(key)
+        if value is None or str(value).strip() == "":
+            raise PatientMismatchError(f"{label} identity.{key} is missing: cannot verify it is the same patient")
+        value = str(value).strip()
+        if _RAW_UID_RE.match(value):
+            raise PatientMismatchError(f"{label} identity.{key} looks like a raw DICOM UID; pseudonymize it before export")
+        values.append(value)
+    pseudo = part.get("pseudonymization")
+    key_id = pseudo.get("key_id") if isinstance(pseudo, dict) else None
+    return (values[0], values[1]), key_id or None
+
+
+def _identity(summary: dict[str, Any], label: str) -> dict[str, Any]:
+    """Identity of a summary; mass_calc and density parts must agree."""
     from .mg_common import PatientMismatchError
 
     parts = [p for p in (summary.get("mass_calc"), summary.get("density")) if p]
-    ids = {tuple(p.get(k) for k in _IDENTITY_KEYS) for p in parts}
-    if not ids or any(None in i or "" in i for i in ids):
-        raise PatientMismatchError(
-            f"{label} result has no patient_pid/study_pid/pseudonym_key_id: cannot verify it is the same patient"
-        )
-    if len(ids) > 1:
+    if not parts:
+        raise PatientMismatchError(f"{label} result has no identity block: cannot verify it is the same patient")
+    found = [_identity_of(p, label) for p in parts]
+    ids = {i for i, _ in found}
+    keys = {k for _, k in found if k}
+    if len(ids) > 1 or len(keys) > 1:
         raise PatientMismatchError(f"{label} mass/calc and density results come from different studies")
-    return dict(zip(_IDENTITY_KEYS, ids.pop()))
+    pseudo = next((p["pseudonymization"] for p in parts if isinstance(p.get("pseudonymization"), dict)), None)
+    return {"identity": dict(zip(IDENTITY_KEYS, ids.pop())), "key_id": keys.pop() if keys else None,
+            "pseudonymization": pseudo}
 
 
-def check_same_patient(current: dict[str, str], prior: dict[str, str]) -> None:
-    """Raise PatientMismatchError unless both are different studies of one patient."""
+def check_same_patient(current: dict[str, Any], prior: dict[str, Any]) -> dict[str, Any]:
+    """Identity contract for a current/prior pair (stricter than 'unverified').
+
+    Raises PatientMismatchError unless both sides carry patient_pseudo_id and
+    study_pseudo_id, the patient matches and the studies differ. Returns the
+    ``identity`` block of the comparison with ``status: "verified"``.
+    """
     from .mg_common import PatientMismatchError
 
-    if current["pseudonym_key_id"] != prior["pseudonym_key_id"]:
+    cur = current.get("identity", current)
+    pri = prior.get("identity", prior)
+    for label, ident in (("current", cur), ("prior", pri)):
+        _identity_of({"identity": ident}, label)
+    ck, pk = current.get("key_id"), prior.get("key_id")
+    if ck and pk and ck != pk:
         raise PatientMismatchError(
             "current and prior pseudonyms were made with different keys; set the same "
-            "MEDIMG_PSEUDONYM_KEY for both runs to compare them"
+            "MEDIMG_PSEUDO_KEY for both runs to compare them"
         )
-    if current["patient_pid"] != prior["patient_pid"]:
-        raise PatientMismatchError("prior study belongs to a different patient (PatientID mismatch)")
-    if current["study_pid"] == prior["study_pid"]:
-        raise PatientMismatchError("prior is the same study as the current one (StudyInstanceUID match)")
+    if cur["patient_pseudo_id"] != pri["patient_pseudo_id"]:
+        raise PatientMismatchError("prior study belongs to a different patient (patient_pseudo_id mismatch)")
+    if cur["study_pseudo_id"] == pri["study_pseudo_id"]:
+        raise PatientMismatchError("prior is the same study as the current one (study_pseudo_id match)")
+    return {
+        "status": "verified",
+        "patient_pseudo_id": cur["patient_pseudo_id"],
+        "study_pseudo_id": cur["study_pseudo_id"],
+        "prior_study_pseudo_id": pri["study_pseudo_id"],
+    }
 
 
 def _summary_from_json(path: Path) -> dict[str, Any]:
@@ -193,7 +240,7 @@ def run_prior_comparison(study_path: Path | str, **opts: Any) -> dict[str, Any]:
     saved by those modules. ``prior_path`` can also come from the order
     sidecar (``order['prior_path']``), so Kaggle jobs need no runner change.
     Both must be different studies of the same patient (keyed pseudonyms of
-    PatientID/StudyInstanceUID, same MEDIMG_PSEUDONYM_KEY); otherwise
+    PatientID/StudyInstanceUID in ``identity``, same MEDIMG_PSEUDO_KEY); otherwise
     PatientMismatchError. Outputs carry pseudonyms only, never paths.
     """
     order = opts.get("order") or {}
@@ -208,7 +255,7 @@ def run_prior_comparison(study_path: Path | str, **opts: Any) -> dict[str, Any]:
     prior_opts = {**opts, "view_overrides": opts.get("prior_view_overrides")}
     prior = _summarize(prior_path, prior_opts, with_density, "prior")
     cur_id, pri_id = _identity(current, "current"), _identity(prior, "prior")
-    check_same_patient(cur_id, pri_id)
+    identity = check_same_patient(cur_id, pri_id)
     cur_study, pri_study = current["study"], prior["study"]
     if cur_study and pri_study and cur_study.study_date and pri_study.study_date \
             and pri_study.study_date >= cur_study.study_date:
@@ -238,8 +285,11 @@ def run_prior_comparison(study_path: Path | str, **opts: Any) -> dict[str, Any]:
         "matches": matches,
         "density": density,
         "issues": issues,
-        **cur_id,
-        "prior_study_pid": pri_id["study_pid"],
+        "identity": {k: identity[k] for k in IDENTITY_KEYS},
+        "prior_identity": {"patient_pseudo_id": identity["patient_pseudo_id"],
+                           "study_pseudo_id": identity["prior_study_pseudo_id"]},
+        "identity_status": identity["status"],
+        "pseudonymization": cur_id["pseudonymization"] or pri_id["pseudonymization"] or pseudonymization_info(),
         "note": "Matching uses normalized positions without registration; radiologist review required.",
     }
     if opts.get("output_dir"):

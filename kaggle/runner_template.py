@@ -101,15 +101,16 @@ def main() -> int:
         inputs = find_inputs(dataset_dir)
     print(f"found {len(inputs)} input(s) under {dataset_dir}")
 
-    from medimg_kaggle.pseudonym import is_ephemeral, key_id, pseudonymize, scrub
+    from medimg_kaggle.pseudonym import PREFIXES, pseudonymization_info, pseudonymize, scrub
 
-    # No original paths in the manifest: cases are keyed pseudonyms of the
-    # dataset-relative path (recomputable locally with MEDIMG_PSEUDONYM_KEY).
+    # No original paths in the manifest: cases are keyed pseudonyms (``file-…``,
+    # common contract) of the dataset-relative path (recomputable locally with
+    # MEDIMG_PSEUDO_KEY).
     manifest = {"model_id": MODEL_ID, "module_id": MODULE_ID or None, "dataset": DATASET_SLUG,
-                "pseudonym_key_id": key_id(), "pseudonym_key_ephemeral": is_ephemeral(), "runs": []}
+                "pseudonymization": pseudonymization_info(), "runs": []}
     for input_path in inputs:
         rel = input_path.relative_to(dataset_dir)
-        case_id = pseudonymize(rel.as_posix(), "case")
+        case_id = pseudonymize(rel.as_posix(), PREFIXES["file"])
         case_output_dir = KAGGLE_OUTPUT_ROOT / case_id
         redact = {str(input_path): f"<{case_id}>", str(dataset_dir): "<dataset>", rel.as_posix(): f"<{case_id}>"}
         entry = {"case_id": case_id, "output_dir": case_id}

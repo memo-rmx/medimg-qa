@@ -6,6 +6,8 @@ patient data, no weight downloads, no network.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import sys
 import types
@@ -21,6 +23,7 @@ from medimg_kaggle.adapters.mg_mass_calc_adapter import saliency_regions  # noqa
 from medimg_kaggle.mcp_server import run_qa_impl  # noqa: E402
 from medimg_kaggle.modules import get_module, run_module  # noqa: E402
 from medimg_kaggle.pseudonym import key_id, pseudonymize  # noqa: E402
+
 from medimg_kaggle.qa import mg_common, mg_qa  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture(autouse=True)
 def _pseudonym_key(monkeypatch):
-    monkeypatch.setenv("MEDIMG_PSEUDONYM_KEY", "unit-test-key")
+    monkeypatch.setenv("MEDIMG_PSEUDO_KEY", "unit-test-key")
     monkeypatch.delenv("MEDIMG_ALLOW_NON_COMMERCIAL", raising=False)
     monkeypatch.delenv("MEDIMG_ALLOW_GATED", raising=False)
 
@@ -166,9 +169,9 @@ def test_load_study_identifies_views_and_inverts_monochrome1(tmp_path):
     views = mg_common.load_study(study)
     assert set(views) == set(mg_common.VIEWS)
     assert views["L-CC"].pixels.max() == 1000
-    assert views.patient_pid == pseudonymize("SYNTH-PAT-1", "patient")
-    assert views.study_pid == pseudonymize("1.2.826.0.1.3680043.8.498.1", "study")
-    assert views["L-CC"].image_id.startswith("img-")
+    assert views.identity() == {"patient_pseudo_id": pseudonymize("SYNTH-PAT-1", "pt"),
+                                "study_pseudo_id": pseudonymize("1.2.826.0.1.3680043.8.498.1", "st")}
+    assert views["L-CC"].image_id.startswith("file-")
 
     inv = _mg_dcm(tmp_path / "m1.dcm", "R", "CC", photometric="MONOCHROME1")
     v = mg_common.load_study(inv, required=("R-CC",))["R-CC"].pixels
@@ -267,7 +270,10 @@ def test_mg_density_cnn_with_mocked_model(tmp_path, fake_torch):
     model = FakeDensityModel()
     out = run_module("mg_density", study, output_dir=tmp_path / "out", model=model, order=None)
     assert out["birads_density"] == "c" and out["dense_breast"] is True
-    assert out["patient_pid"].startswith("patient-") and out["pseudonym_key_id"] == key_id()
+    assert set(out["identity"]) == {"patient_pseudo_id", "study_pseudo_id"}
+    assert out["identity"]["patient_pseudo_id"].startswith("pt-")
+    assert out["identity"]["study_pseudo_id"].startswith("st-")
+    assert out["pseudonymization"] == {"key": "env", "key_id": key_id()}
     assert set(model.inputs) == set(mg_common.VIEWS)
     assert model.inputs["L-CC"].shape == (1, 1, 2600, 2000)
     saved = json.loads(Path(out["output_path"]).read_text())
@@ -444,18 +450,52 @@ def test_outputs_carry_only_pseudonyms(tmp_path, fake_torch):
         text = Path(res["output_path"]).read_text()
         for secret in ("JUAN_PEREZ", "PAT-SECRET", "1.2.826.0.1.3680043", str(tmp_path), ".dcm"):
             assert secret not in text
-        assert res["patient_pid"] == pseudonymize("PAT-SECRET-123", "patient")
-    assert mc["study_pid"] == de["study_pid"]
+        assert set(res["identity"]) == {"patient_pseudo_id", "study_pseudo_id"}  # exactly these keys
+        assert res["identity"]["patient_pseudo_id"] == pseudonymize("PAT-SECRET-123", "pt")
+        assert not any(k in res for k in ("patient_pid", "study_pid", "pseudonym_key_id"))
+    assert mc["identity"] == de["identity"]
 
 
 def test_pseudonyms_depend_on_key(monkeypatch):
-    a = pseudonymize("PAT-1", "patient")
-    monkeypatch.setenv("MEDIMG_PSEUDONYM_KEY", "other")
-    assert pseudonymize("PAT-1", "patient") != a
-    monkeypatch.delenv("MEDIMG_PSEUDONYM_KEY")
+    a = pseudonymize("PAT-1", "pt")
+    monkeypatch.setenv("MEDIMG_PSEUDO_KEY", "other")
+    assert pseudonymize("PAT-1", "pt") != a
+    monkeypatch.delenv("MEDIMG_PSEUDO_KEY")
     from medimg_kaggle import pseudonym
 
-    assert pseudonym.is_ephemeral() and pseudonymize("PAT-1", "patient") == pseudonymize("PAT-1", "patient")
+    assert pseudonym.is_ephemeral() and pseudonym.key_mode() == "ephemeral"
+    assert pseudonymize("PAT-1", "pt") == pseudonymize("PAT-1", "pt")
+    assert pseudonymize(None, "pt") is None and pseudonymize("  ", "st") is None
+
+
+def _common_formula(key: str, value, prefix: str) -> str:
+    """Common-contract formula (qa/contract.py on claude/common), reimplemented here."""
+    digest = hmac.new(key.encode("utf-8"), f"{prefix}:{str(value).strip()}".encode("utf-8"),
+                      hashlib.sha256).hexdigest()[:16]
+    return f"{prefix}-{digest}"
+
+
+@pytest.mark.parametrize("value,prefix", [
+    ("SYNTH-PAT-1", "pt"), ("1.2.826.0.1.3680043.8.498.1", "st"),
+    ("1.2.826.0.1.3680043.8.498.2", "se"), ("caso/L_CC.dcm", "file"), ("  SYNTH-PAT-1 ", "pt"),
+])
+def test_pseudonymize_matches_common_formula(monkeypatch, value, prefix):
+    monkeypatch.setenv("MEDIMG_PSEUDO_KEY", "clave-sintetica-compartida")
+    monkeypatch.delenv("MEDIMG_PSEUDONYM_KEY", raising=False)
+    from medimg_kaggle import pseudonym
+
+    assert pseudonym.ENV_KEY == "MEDIMG_PSEUDO_KEY" and pseudonym.key_mode() == "env"
+    assert pseudonymize(value, prefix) == _common_formula("clave-sintetica-compartida", value, prefix)
+    assert pseudonym.PREFIXES == {"patient": "pt", "study": "st", "series": "se", "file": "file"}
+
+
+def test_old_key_variable_is_ignored(monkeypatch):
+    monkeypatch.delenv("MEDIMG_PSEUDO_KEY")
+    monkeypatch.setenv("MEDIMG_PSEUDONYM_KEY", "clave-antigua")
+    from medimg_kaggle import pseudonym
+
+    assert pseudonym.key_mode() == "ephemeral"
+    assert pseudonymize("X", "pt") != _common_formula("clave-antigua", "X", "pt")
 
 
 def test_kaggle_manifest_has_no_original_paths(tmp_path, monkeypatch):
@@ -485,12 +525,14 @@ def test_kaggle_manifest_has_no_original_paths(tmp_path, monkeypatch):
     for secret in ("JUAN_PEREZ", "MARIA_LOPEZ", "estudio_", str(tmp_path)):
         assert secret not in text
     man = json.loads(text)
-    assert man["pseudonym_key_id"] == key_id() and man["pseudonym_key_ephemeral"] is False
+    assert man["pseudonymization"] == {"key": "env", "key_id": key_id()}
+    assert "pseudonym_key_ephemeral" not in man and "pseudonym_key_id" not in man
     assert {run["case_id"] for run in man["runs"]} == {
-        pseudonymize("JUAN_PEREZ/estudio_2024", "case"), pseudonymize("MARIA_LOPEZ/estudio_2023", "case")}
+        pseudonymize("JUAN_PEREZ/estudio_2024", "file"), pseudonymize("MARIA_LOPEZ/estudio_2023", "file")}
+    assert all(run["case_id"].startswith("file-") for run in man["runs"])
     assert all("input" not in run for run in man["runs"])
     err = next(run for run in man["runs"] if run["status"] == "error")
-    assert err["error"].startswith("ValueError: cannot read <case-")
+    assert err["error"].startswith("ValueError: cannot read <file-")
 
 
 # --- mg_prior_comparison ---------------------------------------------------------
@@ -499,8 +541,8 @@ PAT = "SYNTH-PAT-1"
 
 
 def _ident(patient=PAT, study="S-current"):
-    return {"patient_pid": pseudonymize(patient, "patient"), "study_pid": pseudonymize(study, "study"),
-            "pseudonym_key_id": key_id()}
+    return {"identity": {"patient_pseudo_id": pseudonymize(patient, "pt"), "study_pseudo_id": pseudonymize(study, "st")},
+            "pseudonymization": {"key": "env", "key_id": key_id()}}
 
 
 def _f(view, bbox, cls="malignant", score=0.9):
@@ -547,8 +589,10 @@ def test_prior_comparison_from_json_and_order_sidecar(tmp_path):
     assert sum("malignant probability rose" in i for i in out["issues"]) == 4
     saved = (tmp_path / "o" / "mg_prior_comparison.json").read_text()
     assert "prior.json" not in saved and str(tmp_path) not in saved
-    assert out["patient_pid"] == _ident()["patient_pid"]
-    assert out["prior_study_pid"] == _ident(study="S-prior")["study_pid"]
+    assert out["identity"] == _ident()["identity"]
+    assert out["prior_identity"] == _ident(study="S-prior")["identity"]
+    assert out["identity_status"] == "verified"
+    assert out["pseudonymization"] == {"key": "env", "key_id": key_id()}
 
 
 @pytest.mark.parametrize("prior_kw,msg", [
@@ -565,11 +609,11 @@ def test_prior_comparison_rejects_other_patient_or_same_study(tmp_path, prior_kw
 def test_prior_comparison_rejects_unverifiable_identity(tmp_path):
     cur = _write(tmp_path / "c.json", _result([]))
     no_id = _result([], study="S-prior")
-    del no_id["patient_pid"]
+    del no_id["identity"]["patient_pseudo_id"]
     pri = _write(tmp_path / "p.json", no_id)
     with pytest.raises(mg_common.PatientMismatchError, match="cannot verify"):
         run_module("mg_prior_comparison", cur, prior_path=str(pri))
-    other_key = {**_result([], study="S-prior"), "pseudonym_key_id": "deadbeef0000"}
+    other_key = {**_result([], study="S-prior"), "pseudonymization": {"key": "env", "key_id": "deadbeef0000"}}
     _write(pri, other_key)
     with pytest.raises(mg_common.PatientMismatchError, match="different keys"):
         run_module("mg_prior_comparison", cur, prior_path=str(pri))
@@ -598,3 +642,44 @@ def test_prior_comparison_runs_models_on_studies(tmp_path, fake_torch):
     newer = _study(tmp_path / "newer", study="1.2.3.3", date="20260101")
     with pytest.raises(ValueError, match="not older"):
         mg_qa.run_prior_comparison(cur, prior_path=str(newer), model=FakeGMIC(), with_density=False)
+
+
+def _with_identity(ident):
+    res = _result([])
+    res["identity"] = ident
+    return res
+
+
+@pytest.mark.parametrize("side,ident,msg", [
+    ("prior", {"study_pseudo_id": "st-prior"}, "patient_pseudo_id is missing"),
+    ("prior", {"patient_pseudo_id": None, "study_pseudo_id": "st-prior"}, "patient_pseudo_id is missing"),
+    ("prior", {"patient_pseudo_id": "PLACEHOLDER"}, "study_pseudo_id is missing"),
+    ("current", {"patient_pseudo_id": "PLACEHOLDER", "study_pseudo_id": ""}, "study_pseudo_id is missing"),
+    ("current", {"study_pseudo_id": "st-x"}, "patient_pseudo_id is missing"),
+    ("prior", {"patient_pseudo_id": "PLACEHOLDER", "study_pseudo_id": "1.2.840.113619.2.55.3"}, "raw DICOM UID"),
+    ("current", {"patient_pseudo_id": "1.2.840.10008.1", "study_pseudo_id": "st-x"}, "raw DICOM UID"),
+    ("prior", "no-es-un-objeto", "no identity block"),
+])
+def test_prior_comparison_rejects_incomplete_or_raw_identity(tmp_path, side, ident, msg):
+    pt = _ident()["identity"]["patient_pseudo_id"]
+    if isinstance(ident, dict):
+        ident = {k: (pt if v == "PLACEHOLDER" else v) for k, v in ident.items()}
+    good = {"current": _result([]), "prior": _result([], study="S-prior")}
+    good[side] = _with_identity(ident)
+    cur = _write(tmp_path / "c.json", good["current"])
+    pri = _write(tmp_path / "p.json", good["prior"])
+    with pytest.raises(mg_common.PatientMismatchError, match=msg):
+        run_module("mg_prior_comparison", cur, prior_path=str(pri))
+
+
+def test_check_same_patient_contract():
+    cur = _ident()["identity"]
+    pri = _ident(study="S-prior")["identity"]
+    out = mg_qa.check_same_patient({"identity": cur}, {"identity": pri})
+    assert out["status"] == "verified" and out["prior_study_pseudo_id"] == pri["study_pseudo_id"]
+    with pytest.raises(mg_common.PatientMismatchError, match="different patient"):
+        mg_qa.check_same_patient({"identity": cur}, {"identity": _ident("OTRO", "S-prior")["identity"]})
+    with pytest.raises(mg_common.PatientMismatchError, match="same study"):
+        mg_qa.check_same_patient({"identity": cur}, {"identity": dict(cur)})
+    with pytest.raises(mg_common.PatientMismatchError, match="missing"):
+        mg_qa.check_same_patient({"identity": cur}, {"identity": {"patient_pseudo_id": cur["patient_pseudo_id"]}})

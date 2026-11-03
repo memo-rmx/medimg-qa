@@ -112,7 +112,7 @@ class MgDensityAdapter(Adapter):
             "dense_breast": category in {"c", "d"},
             "model_type": model_type,
             "images": {v: views[v].image_id for v in mg_common.VIEWS},
-            **views.identity(),
+            **views.export_ids(),
             "upstream": GIT_URL,
         }
         result_path = output_dir / "mg_density.json"

@@ -179,7 +179,7 @@ class MgMassCalcAdapter(Adapter):
                 }
 
         result = {
-            **views.identity(),
+            **views.export_ids(),
             "excluded_images": views.excluded,
             "per_view": per_view,
             "findings": findings,

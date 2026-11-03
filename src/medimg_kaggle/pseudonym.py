@@ -1,13 +1,22 @@
 """Keyed pseudonyms for identifiers that must not leave the clinic in clear text.
 
-Outputs (result JSONs, the Kaggle manifest) carry ``<kind>-<hex>`` IDs built
-with HMAC-SHA256 instead of file paths, PatientID or DICOM UIDs.
+Outputs (result JSONs, the Kaggle manifest) carry ``<prefix>-<hex>`` IDs built
+with HMAC-SHA256 instead of file paths, PatientID or DICOM UIDs. The formula,
+key variable and prefixes are the ones of the common contract
+(``docs/contrato_comun.md``, ``qa/contract.py``), so MG and common pseudonyms
+coincide for the same key::
 
-The key comes from ``MEDIMG_PSEUDONYM_KEY``. Without it a random per-process
-key is used: pseudonyms are then consistent within one run only and cannot be
-linked back to their source by anyone. ``key_id()`` (a short hash of the key)
-is stored next to pseudonyms so results made with different keys are never
-compared by mistake.
+    hmac.new(key, f"{prefix}:{str(value).strip()}".encode(), sha256).hexdigest()[:16]
+    -> f"{prefix}-{digest}"
+
+Prefixes: ``pt`` (patient), ``st`` (study), ``se`` (series), ``file`` (path).
+
+The key comes from ``MEDIMG_PSEUDO_KEY``. Without it a random per-process key
+is used: pseudonyms are then consistent within one run only and cannot be
+linked back to their source by anyone. ``key_mode()`` (``env``/``ephemeral``)
+is exported as ``pseudonymization.key``; ``key_id()`` (a short hash of the key)
+can go next to it so results made with different keys are never compared by
+mistake.
 """
 
 from __future__ import annotations
@@ -17,8 +26,10 @@ import hmac
 import os
 import secrets
 from functools import lru_cache
+from typing import Any
 
-ENV_KEY = "MEDIMG_PSEUDONYM_KEY"
+ENV_KEY = "MEDIMG_PSEUDO_KEY"
+PREFIXES = {"patient": "pt", "study": "st", "series": "se", "file": "file"}
 
 
 @lru_cache(maxsize=1)
@@ -31,8 +42,13 @@ def pseudonym_key() -> bytes:
     return env.encode("utf-8") if env else _ephemeral_key()
 
 
+def key_mode() -> str:
+    """``"env"`` when MEDIMG_PSEUDO_KEY is set (stable pseudonyms), else ``"ephemeral"``."""
+    return "env" if os.environ.get(ENV_KEY) else "ephemeral"
+
+
 def is_ephemeral() -> bool:
-    return not os.environ.get(ENV_KEY)
+    return key_mode() == "ephemeral"
 
 
 def key_id() -> str:
@@ -40,10 +56,17 @@ def key_id() -> str:
     return hashlib.sha256(b"medimg-key-id:" + pseudonym_key()).hexdigest()[:12]
 
 
-def pseudonymize(value: str, kind: str) -> str:
-    """Deterministic (for a given key) pseudonym ``<kind>-<16 hex>`` for ``value``."""
-    digest = hmac.new(pseudonym_key(), f"{kind}:{value}".encode("utf-8"), hashlib.sha256).hexdigest()
-    return f"{kind}-{digest[:16]}"
+def pseudonymization_info() -> dict[str, str]:
+    """Block exported as ``pseudonymization`` in results and the manifest."""
+    return {"key": key_mode(), "key_id": key_id()}
+
+
+def pseudonymize(value: Any, prefix: str) -> str | None:
+    """Deterministic (for a given key) pseudonym ``<prefix>-<16 hex>``; None/empty -> None."""
+    if value is None or str(value).strip() == "":
+        return None
+    digest = hmac.new(pseudonym_key(), f"{prefix}:{str(value).strip()}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{prefix}-{digest[:16]}"
 
 
 def scrub(text: str, replacements: dict[str, str]) -> str:
@@ -53,4 +76,5 @@ def scrub(text: str, replacements: dict[str, str]) -> str:
     return text
 
 
-__all__ = ["ENV_KEY", "pseudonym_key", "is_ephemeral", "key_id", "pseudonymize", "scrub"]
+__all__ = ["ENV_KEY", "PREFIXES", "pseudonym_key", "key_mode", "is_ephemeral", "key_id",
+           "pseudonymization_info", "pseudonymize", "scrub"]
