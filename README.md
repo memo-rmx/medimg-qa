@@ -141,7 +141,8 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
 - Registro de módulos: `models/modules.yaml` (prioridad P1: TC, RX tórax, QA técnico y de informes; P2: RM, MG y resto de RX; P3: ECO).
 - Implementados: `tc_organ_volumes` (TotalSegmentator + volúmenes), `rx_chest` (TorchXRayVision), `common_technical_qa` (cabeceras DICOM vs orden: modalidad, región, lateralidad, descripción de serie), `common_report_qa` (reglas sobre texto desidentificado en español: lateralidad derecho/izquierdo, hallazgos críticos sin constancia de comunicación, pregunta clínica respondida; gancho LLM desactivado por defecto).
 - Kaggle: `medimg-kaggle generate-job --module rx_chest --dataset usuario/ds --out jobs/x`; el runner enruta por `Modality` DICOM (CT→tc, MR→rm, CR/DX→rx, MG→mg, US→eco) y marca como `skipped` lo que no corresponde.
-- CLI: `medimg-kaggle list-modules`. MCP: `list_modules`, `run_qa(module, study, dry_run=True)`.
+- CLI: `medimg-kaggle list-modules`; `medimg-kaggle run-module --module rx_chest --input x.png --opt device=cuda` ejecuta un módulo localmente e imprime JSON. MCP: `list_modules`, `run_qa(module, study, dry_run=True)`.
+- Prueba de humo en Kaggle (GPU T4, solo datos públicos): `notebooks/kaggle_smoke_test.ipynb` / `scripts/kaggle_smoke_test.py`; instrucciones en `docs/kaggle_prueba.md`.
 
 | Módulo | Modalidad | Prioridad | Estado | Modelos |
 |---|---|---|---|---|
