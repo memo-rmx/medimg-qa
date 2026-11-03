@@ -5,9 +5,10 @@
 # commercial or clinical use. license_flags: non_commercial | gated | custom
 # | none (none = permissive OSI license such as Apache-2.0/MIT/BSD with no
 # extra restriction known).
-# License verification (2026-11-03, rm session): each entry lists the
-# upstream files that were read in `license_sources`. Weight terms that no
-# checkpoint-specific source states are recorded as such, not assumed.
+# license_source: URL(s) of the upstream LICENSE / model card the weight terms
+# were read from. license_verified: date of that check (YYYY-MM-DD). Same
+# convention as common.yaml (read by `common_license_audit`). Weight terms
+# that no checkpoint-specific source states are recorded as such, not assumed.
 
 models:
   - id: synthseg
@@ -20,9 +21,10 @@ models:
     license_code: Apache-2.0 (verified, https://github.com/BBillot/SynthSeg/blob/master/LICENSE.txt)
     license_weights: "Apache-2.0 for files distributed in the repository (README: 'This code is under Apache 2.0 licensing'); the 2.0/robust weights hosted on UCL SharePoint carry no separate license statement; the FreeSurfer route is under the FreeSurfer license (free, registration + license.txt)"
     license_flags: [custom]
-    license_sources:
+    license_source:
       - https://github.com/BBillot/SynthSeg/blob/master/LICENSE.txt
       - https://github.com/BBillot/SynthSeg/blob/master/README.md
+    license_verified: "2026-11-03"
     approx_vram_gb: unknown
     pip_install: "git clone https://github.com/BBillot/SynthSeg.git && pip install tensorflow==2.x keras nibabel  # TensorFlow/Keras, NOT PyTorch; or FreeSurfer 7.3+ `mri_synthseg`"
     adapter: medimg_kaggle.adapters.rm_synthseg.SynthSegAdapter
@@ -42,12 +44,14 @@ models:
     upstream_repo: https://github.com/Project-MONAI/model-zoo/tree/dev/models/brats_mri_segmentation
     weights_source: "`python -m monai.bundle download brats_mri_segmentation` (bundle 0.5.x, hosted on Hugging Face/MONAI hosting); models/model.pt"
     license_code: Apache-2.0 (verified, bundle LICENSE)
-    license_weights: "Apache-2.0 (bundle LICENSE and docs/README 'License' section cover the bundle incl. weights); trained on BraTS 2018 challenge data; metadata.json intended_use: 'This is an example, not to be used for diagnostic purposes'"
+    license_weights: "Apache-2.0 (bundle LICENSE and docs/README 'License' section cover the bundle incl. weights); training data under the BraTS 2018 data usage agreement (citation requirement, docs/data_license.txt); metadata.json intended_use: 'This is an example, not to be used for diagnostic purposes'"
     license_flags: [none]
-    license_sources:
+    license_source:
       - https://github.com/Project-MONAI/model-zoo/blob/dev/models/brats_mri_segmentation/LICENSE
       - https://github.com/Project-MONAI/model-zoo/blob/dev/models/brats_mri_segmentation/configs/metadata.json
       - https://github.com/Project-MONAI/model-zoo/blob/dev/models/brats_mri_segmentation/docs/README.md
+      - https://github.com/Project-MONAI/model-zoo/blob/dev/models/brats_mri_segmentation/docs/data_license.txt
+    license_verified: "2026-11-03"
     approx_vram_gb: unknown
     pip_install: "pip install monai torch nibabel"
     adapter: medimg_kaggle.adapters.rm_brain_tumor.BrainTumorAdapter
@@ -70,11 +74,12 @@ models:
     license_code: Apache-2.0 (verified, LICENSE of picai_baseline and of the GC algorithm repo)
     license_weights: "Research use only: trained on the PI-CAI Public Training and Development Dataset with picai_labels, licensed CC BY-NC 4.0 (verified, picai_labels README/LICENSE); algorithm card: 'For research use only'. No checkpoint-specific license file found."
     license_flags: [non_commercial, custom]
-    license_sources:
+    license_source:
       - https://github.com/DIAGNijmegen/picai_baseline/blob/main/LICENSE
       - https://github.com/DIAGNijmegen/picai_nnunet_semi_supervised_gc_algorithm/blob/master/LICENSE
       - https://github.com/DIAGNijmegen/picai_nnunet_semi_supervised_gc_algorithm/blob/master/README.md
       - https://github.com/DIAGNijmegen/picai_labels/blob/main/LICENSE
+    license_verified: "2026-11-03"
     approx_vram_gb: unknown
     pip_install: "pip install picai_prep picai_baseline report_guided_annotation SimpleITK nnunet  # nnU-Net v1"
     adapter: medimg_kaggle.adapters.rm_prostate.PicaiBaselineAdapter
@@ -96,10 +101,11 @@ models:
     license_code: MIT (verified, LICENSE and setup.py license='MIT')
     license_weights: "MIT (repository license; the weights are released by the same project with no separate license statement)"
     license_flags: [none]
-    license_sources:
+    license_source:
       - https://github.com/CompImg/LST-AI/blob/main/LICENSE
       - https://github.com/CompImg/LST-AI/blob/main/README.md
       - https://github.com/CompImg/LST-AI/blob/main/lst_ai/utils.py
+    license_verified: "2026-11-03"
     approx_vram_gb: unknown
     pip_install: "pip install lst-ai  # PyTorch; pulls greedy, HD-BET and FastSurfer deps"
     adapter: medimg_kaggle.adapters.rm_ms_lesions.LstAiAdapter

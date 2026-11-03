@@ -19,13 +19,17 @@ from __future__ import annotations
 import csv
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from .base import Adapter, RunResult
-from .rm_common import run_command, single_image, which
+from .rm_common import check_same_study, image_suffix, prepare_image, run_command, single_image, which
 
 UPSTREAM = "https://github.com/BBillot/SynthSeg"
+#: formats SynthSeg reads natively (nibabel); others are converted to NIfTI.
+SYNTHSEG_FORMATS = (".nii.gz", ".nii", ".mgz")
+OUTPUT_NAME = "synthseg.nii.gz"
 
 
 def read_synthseg_csv(path: Path | str) -> dict[str, float]:
@@ -86,32 +90,43 @@ class SynthSegAdapter(Adapter):
         return cmd
 
     def run(self, input_path: Path, output_dir: Path, **opts: Any) -> RunResult:
+        """Only the final segmentation is written to ``output_dir``.
+
+        Format conversion and the --vol/--qc CSVs (whose ``subject`` column
+        holds the input path) stay in a temporary directory that is removed.
+        """
         input_path = Path(input_path)
         output_dir = Path(output_dir)
         if not input_path.exists():
-            raise FileNotFoundError(f"input not found: {input_path}")
+            raise FileNotFoundError(f"input not found: {input_path.name}")
         output_dir.mkdir(parents=True, exist_ok=True)
 
-        image = single_image(input_path, preferred=("t1", "t1w", "mprage", "flair", "t2"))
-        seg = output_dir / "synthseg.nii.gz"
-        vol = output_dir / "volumes.csv"
-        qc = output_dir / "qc.csv"
-        cmd = self.build_command(image, seg, vol, qc, **opts)
-        log = run_command(cmd)
+        source = single_image(input_path, preferred=("t1", "t1w", "mprage", "flair", "t2"))
+        study = check_same_study({"image": source}, require=bool(opts.get("require_study_uid", False)))
+        seg = output_dir / OUTPUT_NAME
+        with tempfile.TemporaryDirectory(prefix="synthseg_") as tmp:
+            tmp_dir = Path(tmp)
+            image = prepare_image(source, SYNTHSEG_FORMATS, tmp_dir, "input")
+            vol, qc = tmp_dir / "volumes.csv", tmp_dir / "qc.csv"
+            cmd = self.build_command(image, seg, vol, qc, **opts)
+            log = run_command(cmd)
+            if not vol.exists():
+                raise RuntimeError(f"SynthSeg finished but wrote no volumes CSV:\n{log[-2000:]}")
+            volumes = read_synthseg_csv(vol)
+            qc_scores = read_synthseg_csv(qc) if qc.exists() else {}
+        if not seg.exists():
+            raise RuntimeError("SynthSeg finished but wrote no segmentation")
 
-        if not vol.exists():
-            raise RuntimeError(f"SynthSeg finished but did not write {vol}:\n{log[-2000:]}")
-        volumes = read_synthseg_csv(vol)
-        qc_scores = read_synthseg_csv(qc) if qc.exists() else {}
         metadata = {
-            "input_image": str(image),
-            "backend": cmd[0] if cmd[0] == "mri_synthseg" else "repo",
+            "backend": "freesurfer" if cmd[0] == "mri_synthseg" else "repo",
+            "input_format": image_suffix(source),
+            "converted_to_nifti": image_suffix(source) not in SYNTHSEG_FORMATS,
+            "study_uid_check": study["status"],
             "robust": bool(opts.get("robust", True)),
             "parc": bool(opts.get("parc", False)),
             "volumes_mm3": volumes,
             "qc_scores": qc_scores,
-            "volumes_csv": str(vol),
-            "qc_csv": str(qc) if qc.exists() else None,
+            "outputs": {"segmentation": OUTPUT_NAME},
             "upstream": UPSTREAM,
         }
         return RunResult(output_path=seg, metadata=metadata)

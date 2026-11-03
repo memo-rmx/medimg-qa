@@ -21,15 +21,33 @@ explicitly with ``accept_noncommercial=True`` or
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
 from .base import Adapter, RunResult
-from .rm_common import find_sequences, noncommercial_opt_in, run_command, voxel_volume_mm3
+from .rm_common import (
+    SITK_SUFFIXES,
+    check_same_study,
+    check_spatial_match,
+    find_sequences,
+    image_suffix,
+    noncommercial_opt_in,
+    prepare_image,
+    read_geometry,
+    run_command,
+    voxel_volume_mm3,
+)
 
 UPSTREAM = "https://github.com/DIAGNijmegen/picai_nnunet_semi_supervised_gc_algorithm"
 TASK = "Task2203_picai_baseline"
 TRAINER = "nnUNetTrainerV2_Loss_FL_and_CE_checkpoints"
+#: formats read natively by SimpleITK/picai_prep; .mgz is converted first.
+PICAI_FORMATS = SITK_SUFFIXES
+#: picai_prep resamples ADC/HBV onto the T2W grid, so grids may differ, but
+#: upstream assumes the scans are "reasonably well aligned": the physical
+#: centres of the three volumes must lie within this distance (configurable).
+MAX_CENTER_OFFSET_MM = 30.0
 
 SEQUENCE_PATTERNS = {
     "t2w": ["t2w", "t2", "tra", "t2tra"],
@@ -152,6 +170,7 @@ class PicaiBaselineAdapter(Adapter):
         return softmax, scans[0]
 
     def run(self, input_path: Path, output_dir: Path, **opts: Any) -> RunResult:
+        """Writes only the detection map to ``output_dir`` (intermediates in a temp dir)."""
         if not noncommercial_opt_in(opts):
             raise PermissionError(
                 "picai_baseline weights are research/non-commercial (trained on PI-CAI data, "
@@ -163,31 +182,38 @@ class PicaiBaselineAdapter(Adapter):
         input_path = Path(input_path)
         output_dir = Path(output_dir)
         if not input_path.exists():
-            raise FileNotFoundError(f"input not found: {input_path}")
+            raise FileNotFoundError(f"input not found: {input_path.name}")
+        sources = find_sequences(input_path, SEQUENCE_PATTERNS, opts.get("sequences"))
+        study = check_same_study(sources, require=bool(opts.get("require_study_uid", False)))
         output_dir.mkdir(parents=True, exist_ok=True)
-        seqs = find_sequences(input_path, SEQUENCE_PATTERNS, opts.get("sequences"))
 
-        predict: Callable[..., Any] | None = opts.get("predict_fn")
-        if predict is not None:
-            # Test/extension hook: returns (softmax ZYX array, voxel spacing XYZ in mm).
-            softmax, zooms = predict(seqs)
-            ref = None
-        else:
-            softmax, ref = self._upstream_predict(seqs, output_dir, opts)
-            zooms = ref.GetSpacing()
-            # Upstream zeroes predictions outside the central 20x384x384 voxels
-            # (far outside the prostate) before candidate extraction.
-            from picai_prep.preprocessing import crop_or_pad  # pragma: no cover
+        with tempfile.TemporaryDirectory(prefix="rm_prostate_") as tmp:
+            tmp_dir = Path(tmp)
+            seqs = {k: prepare_image(p, PICAI_FORMATS, tmp_dir / "converted", k) for k, p in sources.items()}
+            check_spatial_match(
+                {k: read_geometry(v) for k, v in seqs.items()},
+                same_grid=False,
+                max_center_offset_mm=float(opts.get("max_center_offset_mm", MAX_CENTER_OFFSET_MM)),
+            )
+            predict: Callable[..., Any] | None = opts.get("predict_fn")
+            if predict is not None:
+                # Test/extension hook: returns (softmax ZYX array, voxel spacing XYZ in mm).
+                softmax, zooms = predict(seqs)
+                ref = None
+            else:  # pragma: no cover - needs the PI-CAI stack and weights
+                softmax, ref = self._upstream_predict(seqs, tmp_dir, opts)
+                zooms = ref.GetSpacing()
+                # Upstream zeroes predictions outside the central 20x384x384 voxels
+                # (far outside the prostate) before candidate extraction.
+                from picai_prep.preprocessing import crop_or_pad
 
-            size = softmax.shape
-            softmax = crop_or_pad(crop_or_pad(softmax, (20, 384, 384)), size)
+                size = softmax.shape
+                softmax = crop_or_pad(crop_or_pad(softmax, (20, 384, 384)), size)
 
         detection_map, method = extract_candidates(np.asarray(softmax), opts.get("threshold", "dynamic"))
         detection_map = np.asarray(detection_map, dtype=np.float32)
         lesions = summarize_detection_map(detection_map, zooms)
 
-        out_path = output_dir / "cspca_detection_map.npy"
-        np.save(out_path, detection_map)
         if ref is not None:  # pragma: no cover - needs SimpleITK + real run
             import SimpleITK as sitk
 
@@ -195,12 +221,19 @@ class PicaiBaselineAdapter(Adapter):
             img.CopyInformation(ref)
             out_path = output_dir / "cspca_detection_map.mha"
             sitk.WriteImage(img, str(out_path))
+        else:
+            out_path = output_dir / "cspca_detection_map.npy"
+            np.save(out_path, detection_map)
 
         metadata = {
             "case_likelihood": round(float(detection_map.max()) if detection_map.size else 0.0, 4),
             "lesions": lesions,
             "lesion_extraction": method,
-            "sequences": {k: str(v) for k, v in seqs.items()},
+            "sequences_used": list(SEQUENCE_PATTERNS),
+            "input_formats": sorted({image_suffix(p) for p in sources.values()}),
+            "study_uid_check": study["status"],
+            "spatial_check": "passed",
+            "outputs": {"detection_map": out_path.name},
             "license_note": "weights: research/non-commercial (PI-CAI, CC BY-NC 4.0)",
             "upstream": UPSTREAM,
         }

@@ -14,21 +14,43 @@ Two upstream PyTorch backends:
   nnU-Net's Dataset137_BraTS2021 conversion (1 edema, 2 necrosis/non-enhancing,
   3 enhancing).
 
-Inputs: a study directory with co-registered, skull-stripped T1c, T1, T2 and
-FLAIR NIfTI files (BraTS preprocessing: 1 mm isotropic, SRI-24 space).
+Inputs: a study directory with T1c, T1, T2 and FLAIR images directly inside
+it. Both backends feed the four channels voxel-wise, so the sequences MUST
+already be BraTS-preprocessed: co-registered on one grid (same shape,
+spacing, orientation and origin), 1 mm isotropic and skull-stripped. This is
+verified before inference (``check_spatial_match`` +
+``check_brats_preprocessing``); a mismatch raises instead of producing a
+silently wrong segmentation. Only NIfTI is read; .mha/.mhd/.nrrd/.mgz are
+converted (SimpleITK/nibabel) in a temporary directory.
 """
 
 from __future__ import annotations
 
+import os
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
 from .base import Adapter, RunResult
-from .rm_common import find_sequences, run_command, voxel_volume_mm3
+from .rm_common import (
+    SpatialMismatchError,
+    check_same_study,
+    check_spatial_match,
+    find_sequences,
+    image_suffix,
+    prepare_image,
+    read_geometry,
+    run_command,
+    voxel_volume_mm3,
+)
 
 MONAI_BUNDLE = "brats_mri_segmentation"
 MONAI_UPSTREAM = "https://github.com/Project-MONAI/model-zoo/tree/dev/models/brats_mri_segmentation"
 NNUNET_UPSTREAM = "https://github.com/MIC-DKFZ/nnUNet"
+#: formats read natively (nibabel); others are converted to NIfTI first.
+BRATS_FORMATS = (".nii.gz", ".nii")
+OUTPUT_NAME = "brain_tumor_seg.nii.gz"
 
 SEQUENCE_PATTERNS = {
     "t1c": ["t1c", "t1ce", "t1gd", "t1post", "t1-ce"],
@@ -44,6 +66,17 @@ NNUNET_CHANNELS = ("t1", "t1c", "t2", "flair")
 #: output label conventions -> region membership
 MONAI_LABELS = {"necrosis_non_enhancing": 1, "edema": 2, "enhancing": 4}
 NNUNET_LABELS = {"edema": 1, "necrosis_non_enhancing": 2, "enhancing": 3}
+
+#: BraTS preprocessing: 1 mm isotropic resampling + skull stripping.
+BRATS_SPACING_MM = 1.0
+BRATS_SPACING_TOL_MM = 0.05
+#: Minimum fraction of exactly-zero voxels expected after skull stripping
+#: (BraTS 240x240x155 volumes are ~80-90 % background). Heuristic, configurable.
+MIN_BACKGROUND_FRACTION = 0.3
+
+
+class PreprocessingError(ValueError):
+    """Inputs do not meet the BraTS preprocessing assumptions of the model."""
 
 
 def normalize_nonzero_channelwise(image: Any) -> Any:
@@ -97,7 +130,38 @@ def tumor_volumes_cm3(label_map: Any, zooms: Any, labels: dict[str, int]) -> dic
     }
 
 
-def _monai_predict_fn(opts: dict[str, Any], workdir: Path) -> Callable[[Any], Any]:
+def check_brats_preprocessing(
+    zooms: Any,
+    channels: dict[str, Any],
+    min_background_fraction: float = MIN_BACKGROUND_FRACTION,
+) -> list[str]:
+    """Return the list of violated BraTS preprocessing assumptions (empty = OK)."""
+    import numpy as np
+
+    problems = []
+    zooms = [float(z) for z in list(zooms)[:3]]
+    if any(abs(z - BRATS_SPACING_MM) > BRATS_SPACING_TOL_MM for z in zooms):
+        problems.append(f"spacing {[round(z, 3) for z in zooms]} mm is not 1 mm isotropic (BraTS resampling)")
+    for name, data in channels.items():
+        data = np.asarray(data)
+        if not np.isfinite(data).all():
+            problems.append(f"{name}: contains NaN/inf voxels")
+            continue
+        background = float((data == 0).mean())
+        if background < min_background_fraction:
+            problems.append(
+                f"{name}: only {background:.0%} zero background (< {min_background_fraction:.0%}); "
+                "looks not skull-stripped"
+            )
+    return problems
+
+
+def _default_bundle_dir() -> Path:
+    env = os.environ.get("MEDIMG_MONAI_BUNDLE_DIR")
+    return Path(env) if env else Path.home() / ".cache" / "medimg_kaggle" / "monai_bundles"
+
+
+def _monai_predict_fn(opts: dict[str, Any]) -> Callable[[Any], Any]:
     try:
         import torch
         from monai.bundle import download
@@ -109,10 +173,10 @@ def _monai_predict_fn(opts: dict[str, Any], workdir: Path) -> Callable[[Any], An
             "(see models/catalog/rm.yaml:brats_mri_segmentation)."
         ) from exc
 
-    bundle_dir = Path(opts.get("bundle_dir") or workdir / "bundles")
+    # Weights are cached outside the case output directory (never in results).
+    bundle_dir = Path(opts.get("bundle_dir") or _default_bundle_dir())
     ckpt = bundle_dir / MONAI_BUNDLE / "models" / "model.pt"
-    if not ckpt.exists():
-        # Downloads the bundle (code + weights) from MONAI's hosting on first use.
+    if not ckpt.exists():  # pragma: no cover - network
         download(name=MONAI_BUNDLE, bundle_dir=str(bundle_dir), **({"source": opts["bundle_source"]} if opts.get("bundle_source") else {}))
     device = torch.device(opts.get("device_str") or ("cuda" if torch.cuda.is_available() and opts.get("device", "gpu") != "cpu" else "cpu"))
     net = SegResNet(blocks_down=[1, 2, 2, 4], blocks_up=[1, 1, 1], init_filters=16, in_channels=4, out_channels=3, dropout_prob=0.2)
@@ -135,57 +199,97 @@ class BrainTumorAdapter(Adapter):
     model_id = "brats_mri_segmentation"
 
     def run(self, input_path: Path, output_dir: Path, **opts: Any) -> RunResult:
-        input_path = Path(input_path)
-        output_dir = Path(output_dir)
-        if not input_path.exists():
-            raise FileNotFoundError(f"input not found: {input_path}")
-        output_dir.mkdir(parents=True, exist_ok=True)
-        seqs = find_sequences(input_path, SEQUENCE_PATTERNS, opts.get("sequences"))
-        backend = opts.get("backend", "monai")
-        if backend == "monai":
-            return self._run_monai(seqs, output_dir, opts)
-        if backend == "nnunet":
-            return self._run_nnunet(seqs, output_dir, opts)
-        raise ValueError(f"unknown backend {backend!r} (use 'monai' or 'nnunet')")
+        """Writes only ``brain_tumor_seg.nii.gz`` to ``output_dir``.
 
-    def _run_monai(self, seqs: dict[str, Path], output_dir: Path, opts: dict[str, Any]) -> RunResult:
+        Options: ``backend`` (monai|nnunet), ``allow_non_brats`` (report BraTS
+        preprocessing violations as warnings instead of raising; spatial
+        mismatch always raises), ``min_background_fraction``,
+        ``require_study_uid``, ``sequences`` (explicit paths).
+        """
         import nibabel as nib
         import numpy as np
 
-        imgs = [nib.load(str(seqs[c])) for c in MONAI_CHANNELS]
-        shapes = {img.shape[:3] for img in imgs}
-        if len(shapes) != 1:
-            raise ValueError(f"sequences must be co-registered on the same grid, got shapes {sorted(shapes)}")
-        image = np.stack([np.asarray(img.get_fdata(), dtype=np.float32) for img in imgs])
-        image = normalize_nonzero_channelwise(image)
+        input_path = Path(input_path)
+        output_dir = Path(output_dir)
+        if not input_path.exists():
+            raise FileNotFoundError(f"input not found: {input_path.name}")
+        backend = opts.get("backend", "monai")
+        if backend not in ("monai", "nnunet"):
+            raise ValueError(f"unknown backend {backend!r} (use 'monai' or 'nnunet')")
+        if backend == "nnunet" and not (opts.get("nnunet_results") and opts.get("nnunet_dataset")):
+            raise ValueError(
+                "nnunet backend needs nnunet_results=<folder with a trained BraTS model> and "
+                "nnunet_dataset (e.g. 'Dataset137_BraTS2021'); nnU-Net v2 ships no pretrained "
+                "BraTS weights (see catalog entry 'nnunet')."
+            )
+        sources = find_sequences(input_path, SEQUENCE_PATTERNS, opts.get("sequences"))
+        study = check_same_study(sources, require=bool(opts.get("require_study_uid", False)))
+        output_dir.mkdir(parents=True, exist_ok=True)
 
-        predict = opts.get("predict_fn") or _monai_predict_fn(opts, output_dir)
+        with tempfile.TemporaryDirectory(prefix="rm_brain_tumor_") as tmp:
+            tmp_dir = Path(tmp)
+            seqs = {k: prepare_image(p, BRATS_FORMATS, tmp_dir / "converted", k) for k, p in sources.items()}
+            geoms = {k: read_geometry(seqs[k]) for k in MONAI_CHANNELS}
+            check_spatial_match(geoms, atol_mm=float(opts.get("spatial_atol_mm", 0.5)))
+
+            imgs = {k: nib.load(str(seqs[k])) for k in MONAI_CHANNELS}
+            data = {k: np.asarray(img.get_fdata(), dtype=np.float32) for k, img in imgs.items()}
+            if any(d.ndim != 3 for d in data.values()):
+                raise SpatialMismatchError("each sequence must be a single 3D volume")
+            ref = imgs["t1c"]
+            zooms = ref.header.get_zooms()[:3]
+            problems = check_brats_preprocessing(
+                zooms, data, float(opts.get("min_background_fraction", MIN_BACKGROUND_FRACTION))
+            )
+            if problems and not opts.get("allow_non_brats"):
+                raise PreprocessingError(
+                    "inputs do not meet BraTS preprocessing (co-registered, 1 mm isotropic, "
+                    "skull-stripped): " + "; ".join(problems)
+                    + ". Preprocess them (e.g. BraTS toolkit / CaPTk) or pass allow_non_brats=True."
+                )
+
+            if backend == "monai":
+                labels, label_conv, extra = self._predict_monai(data, opts)
+            else:
+                labels, label_conv, extra = self._predict_nnunet(seqs, tmp_dir, opts)
+            if np.asarray(labels).shape != data["t1c"].shape:
+                raise SpatialMismatchError(
+                    f"prediction shape {np.asarray(labels).shape} != input grid {data['t1c'].shape}"
+                )
+
+        seg_path = output_dir / OUTPUT_NAME
+        nib.save(nib.Nifti1Image(np.asarray(labels, dtype=np.uint8), ref.affine, ref.header), str(seg_path))
+        metadata = {
+            "backend": backend,
+            **extra,
+            "label_convention": label_conv,
+            "volumes_cm3": tumor_volumes_cm3(labels, zooms, label_conv),
+            "sequences_used": list(MONAI_CHANNELS),
+            "input_formats": sorted({image_suffix(p) for p in sources.values()}),
+            "converted_to_nifti": sorted(k for k, p in sources.items() if image_suffix(p) not in BRATS_FORMATS),
+            "study_uid_check": study["status"],
+            "spatial_check": "passed",
+            "preprocessing_warnings": problems,
+            "outputs": {"segmentation": OUTPUT_NAME},
+            "upstream": MONAI_UPSTREAM if backend == "monai" else NNUNET_UPSTREAM,
+        }
+        return RunResult(output_path=seg_path, metadata=metadata)
+
+    def _predict_monai(self, data: dict[str, Any], opts: dict[str, Any]) -> tuple[Any, dict[str, int], dict[str, Any]]:
+        import numpy as np
+
+        image = normalize_nonzero_channelwise(np.stack([data[c] for c in MONAI_CHANNELS]))
+        predict = opts.get("predict_fn") or _monai_predict_fn(opts)
         probs = np.asarray(predict(image))
         if probs.shape != (3, *image.shape[1:]):
             raise ValueError(f"expected (3, *spatial) probabilities, got {probs.shape}")
         labels = channels_to_brats_labels(probs, float(opts.get("threshold", 0.5)))
-
-        ref = imgs[0]
-        seg_path = output_dir / "brain_tumor_seg.nii.gz"
-        nib.save(nib.Nifti1Image(labels, ref.affine, ref.header), str(seg_path))
-        zooms = ref.header.get_zooms()[:3]
-        metadata = {
-            "backend": "monai",
-            "bundle": MONAI_BUNDLE,
-            "label_convention": MONAI_LABELS,
-            "volumes_cm3": tumor_volumes_cm3(labels, zooms, MONAI_LABELS),
-            "sequences": {k: str(v) for k, v in seqs.items()},
-            "upstream": MONAI_UPSTREAM,
-        }
-        return RunResult(output_path=seg_path, metadata=metadata)
+        return labels, MONAI_LABELS, {"bundle": MONAI_BUNDLE}
 
     def build_nnunet_command(self, in_dir: Path, out_dir: Path, opts: dict[str, Any]) -> list[str]:
-        dataset = opts.get("nnunet_dataset")
-        if not dataset:
-            raise ValueError("nnunet backend needs nnunet_dataset (e.g. 'Dataset137_BraTS2021') and nnunet_results")
         cmd = [
             "nnUNetv2_predict", "-i", str(in_dir), "-o", str(out_dir),
-            "-d", str(dataset), "-c", str(opts.get("nnunet_configuration", "3d_fullres")),
+            "-d", str(opts["nnunet_dataset"]), "-c", str(opts.get("nnunet_configuration", "3d_fullres")),
         ]
         folds = opts.get("nnunet_folds")
         if folds is not None:
@@ -196,43 +300,28 @@ class BrainTumorAdapter(Adapter):
             cmd += ["-device", "cpu"]
         return cmd
 
-    def _run_nnunet(self, seqs: dict[str, Path], output_dir: Path, opts: dict[str, Any]) -> RunResult:
-        import shutil
-
+    def _predict_nnunet(self, seqs: dict[str, Path], tmp_dir: Path, opts: dict[str, Any]) -> tuple[Any, dict[str, int], dict[str, Any]]:
         import nibabel as nib
         import numpy as np
 
-        results = opts.get("nnunet_results")
-        if not results:
-            raise ValueError(
-                "nnunet backend needs nnunet_results=<folder with trained BraTS model>; "
-                "nnU-Net v2 ships no pretrained BraTS weights (see catalog entry 'nnunet')."
-            )
-        in_dir = output_dir / "nnunet_input"
-        out_dir = output_dir / "nnunet_output"
-        in_dir.mkdir(exist_ok=True)
-        out_dir.mkdir(exist_ok=True)
+        in_dir, out_dir = tmp_dir / "nnunet_input", tmp_dir / "nnunet_output"
+        in_dir.mkdir()
+        out_dir.mkdir()
         channels = tuple(opts.get("nnunet_channels") or NNUNET_CHANNELS)
         for i, name in enumerate(channels):
-            shutil.copyfile(seqs[name], in_dir / f"case_{i:04d}.nii.gz")
-        cmd = self.build_nnunet_command(in_dir, out_dir, opts)
-        run_command(cmd, env={
-            "nnUNet_results": str(results),
-            "nnUNet_raw": str(output_dir / "nnUNet_raw"),
-            "nnUNet_preprocessed": str(output_dir / "nnUNet_preprocessed"),
+            dst = in_dir / f"case_{i:04d}.nii.gz"
+            if image_suffix(seqs[name]) == ".nii.gz":
+                shutil.copyfile(seqs[name], dst)
+            else:  # .nii -> re-encode as .nii.gz (a plain copy would be mislabelled)
+                nib.save(nib.load(str(seqs[name])), str(dst))
+        run_command(self.build_nnunet_command(in_dir, out_dir, opts), env={
+            "nnUNet_results": str(opts["nnunet_results"]),
+            "nnUNet_raw": str(tmp_dir / "nnUNet_raw"),
+            "nnUNet_preprocessed": str(tmp_dir / "nnUNet_preprocessed"),
         })
-        seg_path = out_dir / "case.nii.gz"
-        if not seg_path.exists():
-            raise RuntimeError(f"nnUNetv2_predict did not write {seg_path}")
-        img = nib.load(str(seg_path))
+        pred = out_dir / "case.nii.gz"
+        if not pred.exists():
+            raise RuntimeError("nnUNetv2_predict did not write its segmentation")
+        labels = np.asarray(nib.load(str(pred)).get_fdata()).round().astype(np.uint8)
         label_conv = dict(opts.get("nnunet_labels") or NNUNET_LABELS)
-        labels = np.asarray(img.get_fdata()).astype(np.uint8)
-        metadata = {
-            "backend": "nnunet",
-            "nnunet_dataset": opts.get("nnunet_dataset"),
-            "label_convention": label_conv,
-            "volumes_cm3": tumor_volumes_cm3(labels, img.header.get_zooms()[:3], label_conv),
-            "sequences": {k: str(v) for k, v in seqs.items()},
-            "upstream": NNUNET_UPSTREAM,
-        }
-        return RunResult(output_path=seg_path, metadata=metadata)
+        return labels, label_conv, {"nnunet_dataset": str(opts["nnunet_dataset"])}

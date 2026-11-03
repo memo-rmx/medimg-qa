@@ -3,6 +3,9 @@
 Research-only decision support, NOT a medical device: every output must be
 reviewed by a radiologist. Flags below are review prompts, not diagnoses, and
 all thresholds are configurable heuristics, not validated cut-offs.
+
+Results never contain input/sequence paths, intermediate files or DICOM
+UIDs: output files are reported by name, relative to ``output_dir``.
 """
 
 from __future__ import annotations
@@ -93,7 +96,7 @@ def run_synthseg_volumetry(study_path: Path | str, output_dir: Path | str | None
     out = _output_dir(output_dir, "rm_synthseg_")
     result = SynthSegAdapter().run(Path(study_path), out, **opts)
     summary = summarize_synthseg(result.metadata["volumes_mm3"], result.metadata["qc_scores"], qc_threshold, asym)
-    return {"segmentation_path": str(result.output_path), **summary, "metadata": result.metadata}
+    return {"outputs": result.metadata["outputs"], **summary, "metadata": result.metadata}
 
 
 def run_brain_tumor(study_path: Path | str, output_dir: Path | str | None = None, **opts: Any) -> dict[str, Any]:
@@ -111,7 +114,7 @@ def run_brain_tumor(study_path: Path | str, output_dir: Path | str | None = None
                        f"(núcleo {vols['tumor_core']}, realce {vols['enhancing_tumor']}). Revisar.",
         })
     return {
-        "segmentation_path": str(result.output_path),
+        "outputs": result.metadata["outputs"],
         "volumes_cm3": vols,
         "issues": issues,
         "review_required": True,
@@ -141,7 +144,7 @@ def run_prostate_pirads(study_path: Path | str, output_dir: Path | str | None = 
         if les["likelihood"] >= review_threshold
     ]
     return {
-        "detection_map_path": str(result.output_path),
+        "outputs": md["outputs"],
         "case_likelihood": md["case_likelihood"],
         "lesions": md["lesions"],
         "review_threshold": review_threshold,
@@ -169,7 +172,7 @@ def run_ms_lesions(study_path: Path | str, output_dir: Path | str | None = None,
                        f"revisar posibles lesiones nuevas (requiere comparación registrada).",
         })
     return {
-        "segmentation_path": str(result.output_path),
+        "outputs": md["outputs"],
         "lesion_count": md["lesion_count"],
         "total_volume_ml": md["total_volume_ml"],
         "by_location": md.get("by_location"),

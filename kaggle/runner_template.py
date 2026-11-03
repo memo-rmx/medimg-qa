@@ -33,13 +33,14 @@ PIP_REQUIREMENTS = {
     "rx_chest": ["torchxrayvision"],
     "common_technical_qa": ["pydicom"],
     # RM: SynthSeg (TF) needs FreeSurfer's mri_synthseg or a SynthSeg clone, not pip.
-    "rm_synthseg_volumetry": ["nibabel"],
-    "rm_brain_tumor": ["monai", "nibabel"],
+    "rm_synthseg_volumetry": ["nibabel", "SimpleITK"],
+    "rm_brain_tumor": ["monai", "nibabel", "SimpleITK"],
     "rm_prostate_pirads": ["picai_prep", "picai_baseline", "report_guided_annotation", "SimpleITK", "nnunet", "scipy"],
-    "rm_ms_lesions": ["lst-ai", "nibabel", "scipy"],
+    "rm_ms_lesions": ["lst-ai", "nibabel", "scipy", "SimpleITK"],
 }
 
-#: Modules whose case is a study directory holding one image per MRI sequence.
+#: Modules whose case is a study directory holding one image per MRI sequence
+#: directly inside it (each folder = one case; sub-folders are separate cases).
 STUDY_DIR_MODULES = {"rm_brain_tumor", "rm_prostate_pirads", "rm_ms_lesions"}
 
 KAGGLE_INPUT_ROOT = Path("/kaggle/input")

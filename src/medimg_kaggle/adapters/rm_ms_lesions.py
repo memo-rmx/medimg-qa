@@ -16,16 +16,28 @@ Outputs read back (names from upstream ``lst_ai/lst``):
 from __future__ import annotations
 
 import csv
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from .base import Adapter, RunResult
-from .rm_common import connected_components, find_sequences, run_command, voxel_volume_mm3
+from .rm_common import (
+    check_same_study,
+    connected_components,
+    find_sequences,
+    image_suffix,
+    prepare_image,
+    run_command,
+    voxel_volume_mm3,
+)
 
 UPSTREAM = "https://github.com/CompImg/LST-AI"
 SEG_NAME = "space-flair_seg-lst.nii.gz"
 ANNOTATED_NAME = "space-flair_desc-annotated_seg-lst.nii.gz"
 ANNOTATED_STATS = "annotated_lesion_stats.csv"
+#: LST-AI / HD-BET expect gzipped NIfTI; other formats are converted first.
+LST_FORMATS = (".nii.gz",)
 LOCATION_LABELS = {1: "periventricular", 2: "juxtacortical", 3: "subcortical", 4: "infratentorial"}
 
 SEQUENCE_PATTERNS = {
@@ -97,34 +109,54 @@ class LstAiAdapter(Adapter):
         return cmd
 
     def run(self, input_path: Path, output_dir: Path, **opts: Any) -> RunResult:
+        """Copies only the FLAIR-space masks to ``output_dir``.
+
+        LST-AI's --output and --temp (skull-stripped / MNI-registered copies of
+        the inputs) live in a temporary directory that is removed afterwards.
+        T1w and FLAIR need not share a grid: LST-AI registers them itself.
+        """
         import nibabel as nib
         import numpy as np
 
         input_path = Path(input_path)
         output_dir = Path(output_dir)
         if not input_path.exists():
-            raise FileNotFoundError(f"input not found: {input_path}")
+            raise FileNotFoundError(f"input not found: {input_path.name}")
+        sources = find_sequences(input_path, SEQUENCE_PATTERNS, opts.get("sequences"))
+        study = check_same_study(sources, require=bool(opts.get("require_study_uid", False)))
         output_dir.mkdir(parents=True, exist_ok=True)
-        seqs = find_sequences(input_path, SEQUENCE_PATTERNS, opts.get("sequences"))
-        tmp_dir = output_dir / "lst_temp"
-        tmp_dir.mkdir(exist_ok=True)
-        run_command(self.build_command(seqs, output_dir, tmp_dir, opts))
-
-        seg_path = output_dir / SEG_NAME
-        if not seg_path.exists():
-            raise RuntimeError(f"LST-AI finished but {seg_path} is missing")
-        seg = nib.load(str(seg_path))
         conn = int(opts.get("connectivity", 26))
-        summary = lesion_summary(np.asarray(seg.get_fdata()), seg.header.get_zooms()[:3],
-                                 float(opts.get("min_lesion_volume_mm3", 0.0)), conn)
 
-        annotated_path = output_dir / ANNOTATED_NAME
-        if annotated_path.exists():
-            ann = nib.load(str(annotated_path))
-            summary["by_location"] = location_counts(np.asarray(ann.get_fdata()).round().astype(int), conn)
-        stats_path = output_dir / ANNOTATED_STATS
-        if stats_path.exists():
-            summary["upstream_annotated_stats"] = read_annotated_stats(stats_path)
+        with tempfile.TemporaryDirectory(prefix="rm_ms_lesions_") as tmp:
+            tmp_dir = Path(tmp)
+            seqs = {k: prepare_image(p, LST_FORMATS, tmp_dir / "converted", k) for k, p in sources.items()}
+            lst_out, lst_tmp = tmp_dir / "lst_output", tmp_dir / "lst_temp"
+            lst_out.mkdir()
+            lst_tmp.mkdir()
+            run_command(self.build_command(seqs, lst_out, lst_tmp, opts))
 
-        metadata = {**summary, "sequences": {k: str(v) for k, v in seqs.items()}, "upstream": UPSTREAM}
-        return RunResult(output_path=seg_path, metadata=metadata)
+            if not (lst_out / SEG_NAME).exists():
+                raise RuntimeError(f"LST-AI finished but {SEG_NAME} is missing")
+            seg = nib.load(str(lst_out / SEG_NAME))
+            summary = lesion_summary(np.asarray(seg.get_fdata()), seg.header.get_zooms()[:3],
+                                     float(opts.get("min_lesion_volume_mm3", 0.0)), conn)
+            outputs = {"segmentation": SEG_NAME}
+            shutil.copyfile(lst_out / SEG_NAME, output_dir / SEG_NAME)
+            if (lst_out / ANNOTATED_NAME).exists():
+                ann = nib.load(str(lst_out / ANNOTATED_NAME))
+                summary["by_location"] = location_counts(np.asarray(ann.get_fdata()).round().astype(int), conn)
+                shutil.copyfile(lst_out / ANNOTATED_NAME, output_dir / ANNOTATED_NAME)
+                outputs["annotated_segmentation"] = ANNOTATED_NAME
+            if (lst_out / ANNOTATED_STATS).exists():
+                summary["upstream_annotated_stats"] = read_annotated_stats(lst_out / ANNOTATED_STATS)
+
+        metadata = {
+            **summary,
+            "sequences_used": list(SEQUENCE_PATTERNS),
+            "input_formats": sorted({image_suffix(p) for p in sources.values()}),
+            "converted_to_nifti": sorted(k for k, p in sources.items() if image_suffix(p) not in LST_FORMATS),
+            "study_uid_check": study["status"],
+            "outputs": outputs,
+            "upstream": UPSTREAM,
+        }
+        return RunResult(output_path=output_dir / SEG_NAME, metadata=metadata)

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,7 +29,15 @@ from medimg_kaggle.adapters.rm_brain_tumor import (  # noqa: E402
     channels_to_brats_labels,
     normalize_nonzero_channelwise,
 )
-from medimg_kaggle.adapters.rm_common import MissingSequenceError, find_sequences  # noqa: E402
+from medimg_kaggle.adapters.rm_brain_tumor import PreprocessingError  # noqa: E402
+from medimg_kaggle.adapters.rm_common import (  # noqa: E402
+    MissingSequenceError,
+    SpatialMismatchError,
+    StudyMismatchError,
+    UnsupportedFormatError,
+    find_sequences,
+    read_geometry,
+)
 from medimg_kaggle.adapters.rm_prostate import summarize_detection_map  # noqa: E402
 from medimg_kaggle.adapters.rm_synthseg import read_synthseg_csv  # noqa: E402
 from medimg_kaggle.catalog import get_model  # noqa: E402
@@ -37,9 +47,9 @@ ROOT = Path(__file__).resolve().parents[1]
 RM_MODULES = ["rm_synthseg_volumetry", "rm_brain_tumor", "rm_prostate_pirads", "rm_ms_lesions"]
 
 
-def _save(path: Path, data, zooms=(1.0, 1.0, 1.0)) -> Path:
+def _save(path: Path, data, zooms=(1.0, 1.0, 1.0), affine=None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    affine = np.diag([*zooms, 1.0])
+    affine = np.diag([*zooms, 1.0]) if affine is None else np.asarray(affine, dtype=float)
     nib.save(nib.Nifti1Image(np.asarray(data, dtype=np.float32), affine), str(path))
     return path
 
@@ -78,8 +88,12 @@ def test_rm_adapters_are_real():
 def test_rm_catalog_licenses_have_sources():
     for model_id in ["synthseg", "brats_mri_segmentation", "picai_baseline", "ms_lesion_seg"]:
         entry = get_model(model_id)
-        assert entry["license_sources"], model_id
-        assert all(u.startswith("https://") for u in entry["license_sources"])
+        # Same convention as common.yaml: license_source (str | list of URLs) + license_verified.
+        src = entry["license_source"]
+        urls = [src] if isinstance(src, str) else list(src)
+        assert urls and all(u.startswith("https://") for u in urls), model_id
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(entry["license_verified"])), model_id
+        assert "license_sources" not in entry
     assert "non_commercial" in get_model("picai_baseline")["license_flags"]
 
 
@@ -141,6 +155,8 @@ def test_synthseg_volumetry_module(tmp_path, monkeypatch):
     asym = [i for i in res["issues"] if i["type"] == "volume_asymmetry"]
     assert [i["structure"] for i in asym] == ["hippocampus"]  # 28.6% > 15%; ventricles 4.9% not
     assert res["review_required"] is True
+    assert res["outputs"] == {"segmentation": "synthseg.nii.gz"}
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["synthseg.nii.gz"]  # no CSVs
 
 
 def test_synthseg_repo_backend_requires_path(tmp_path, monkeypatch):
@@ -157,12 +173,18 @@ def test_synthseg_repo_backend_requires_path(tmp_path, monkeypatch):
 # --- Brain tumor ----------------------------------------------------------------
 
 
-def _brats_study(root: Path, shape=(8, 8, 8)) -> Path:
+def _brats_study(root: Path, shape=(8, 8, 8), affines=None, zooms=(1.0, 1.0, 1.0), stripped=True,
+                 suffix=".nii.gz") -> Path:
+    """Synthetic BraTS-like case: zero background around a 'brain' block."""
     rng = np.random.default_rng(0)
     for name in ["t1c", "t1", "t2", "flair"]:
         data = rng.normal(100, 10, shape)
-        data[0] = 0  # background outside the "brain"
-        _save(root / f"case_{name}.nii.gz", data)
+        if stripped:
+            mask = np.zeros(shape, bool)
+            mask[1:7, 1:7, 1:7] = True  # 216/512 voxels -> 58 % background
+            data[~mask] = 0
+        aff = (affines or {}).get(name)
+        _save(root / f"case_{name}{suffix}", data, zooms=zooms, affine=aff)
     return root
 
 
@@ -199,7 +221,8 @@ def test_brain_tumor_module_monai_with_mock_model(tmp_path):
     assert seen["shape"] == (4, 8, 8, 8)
     vols = res["volumes_cm3"]
     assert vols["whole_tumor"] == 0.064 and vols["tumor_core"] == 0.008 and vols["enhancing_tumor"] == 0.001
-    seg = nib.load(res["segmentation_path"])
+    assert res["metadata"]["spatial_check"] == "passed" and res["metadata"]["preprocessing_warnings"] == []
+    seg = nib.load(str(tmp_path / "out" / res["outputs"]["segmentation"]))
     assert set(np.unique(seg.get_fdata()).astype(int).tolist()) == {0, 1, 2, 4}
     assert res["issues"][0]["type"] == "tumor_detected"
 
@@ -207,7 +230,11 @@ def test_brain_tumor_module_monai_with_mock_model(tmp_path):
 def test_brain_tumor_nnunet_backend_mocked(tmp_path, monkeypatch):
     study = _brats_study(tmp_path / "study")
 
+    seen = {}
+
     def side_effect(cmd):
+        in_dir = Path(cmd[cmd.index("-i") + 1])
+        seen["inputs"] = sorted(p.name for p in in_dir.iterdir())
         out_dir = Path(cmd[cmd.index("-o") + 1])
         seg = np.zeros((8, 8, 8))
         seg[1:3, 1:3, 1:3] = 1  # edema 8
@@ -220,8 +247,9 @@ def test_brain_tumor_nnunet_backend_mocked(tmp_path, monkeypatch):
     cmd = calls[0]["cmd"]
     assert cmd[0] == "nnUNetv2_predict" and cmd[cmd.index("-d") + 1] == "Dataset137_BraTS2021"
     assert calls[0]["env"]["nnUNet_results"] == str(tmp_path / "res")
-    in_dir = Path(cmd[cmd.index("-i") + 1])
-    assert sorted(p.name for p in in_dir.iterdir()) == [f"case_{i:04d}.nii.gz" for i in range(4)]
+    assert seen["inputs"] == [f"case_{i:04d}.nii.gz" for i in range(4)]
+    assert not Path(cmd[cmd.index("-i") + 1]).exists()  # intermediates removed
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["brain_tumor_seg.nii.gz"]
     assert res["volumes_cm3"] == {"enhancing_tumor": 0.001, "necrosis_non_enhancing": 0.0, "edema": 0.008,
                                   "tumor_core": 0.001, "whole_tumor": 0.009}
 
@@ -230,6 +258,7 @@ def test_brain_tumor_nnunet_requires_model(tmp_path):
     study = _brats_study(tmp_path / "study")
     with pytest.raises(ValueError, match="nnunet_results"):
         BrainTumorAdapter().run(study, tmp_path / "out", backend="nnunet")
+    assert not (tmp_path / "out").exists()
 
 
 # --- Prostate (PI-CAI) --------------------------------------------------------
@@ -363,3 +392,224 @@ def test_runner_groups_rm_study_dirs(tmp_path, monkeypatch):
     assert seen == ["p1", "p2"]
     man = json.loads((tmp_path / "out" / "manifest.json").read_text())
     assert [run["status"] for run in man["runs"]] == ["ok", "ok"]
+
+
+# --- Review 3 (Codex): spatial checks, formats, study identity, no paths -----
+
+
+def _tumor_predict(image):
+    probs = np.zeros((3, *image.shape[1:]), dtype=np.float32)
+    probs[1, 3:5, 3:5, 3:5] = 1
+    return probs
+
+
+def _shifted(mm, axis=0):
+    aff = np.eye(4)
+    aff[axis, 3] = mm
+    return aff
+
+
+@pytest.mark.parametrize("shift_mm", [100.0, 300.0])
+def test_brats_rejects_shifted_sequence(tmp_path, shift_mm):
+    study = _brats_study(tmp_path / "study", affines={"flair": _shifted(shift_mm)})
+    with pytest.raises(SpatialMismatchError, match="flair: origin shifted"):
+        run_module("rm_brain_tumor", study, output_dir=tmp_path / "out", predict_fn=_tumor_predict)
+    assert not (tmp_path / "out" / "brain_tumor_seg.nii.gz").exists()
+
+
+def test_brats_rejects_orientation_spacing_and_shape_mismatch(tmp_path):
+    flipped = np.diag([-1.0, 1.0, 1.0, 1.0])
+    flipped[0, 3] = 7.0  # same physical extent, but LAS vs RAS axes
+    study = _brats_study(tmp_path / "a", affines={"t2": flipped})
+    with pytest.raises(SpatialMismatchError, match="t2: orientation LAS != t1c RAS"):
+        BrainTumorAdapter().run(study, tmp_path / "out", predict_fn=_tumor_predict)
+
+    study = _brats_study(tmp_path / "b", affines={"t1": np.diag([1.0, 1.0, 1.2, 1.0])})
+    with pytest.raises(SpatialMismatchError, match="t1: spacing"):
+        BrainTumorAdapter().run(study, tmp_path / "out", predict_fn=_tumor_predict)
+
+    study = _brats_study(tmp_path / "c")
+    _save(study / "case_t2.nii.gz", np.zeros((8, 8, 6)))
+    with pytest.raises(SpatialMismatchError, match="t2: shape"):
+        BrainTumorAdapter().run(study, tmp_path / "out", predict_fn=_tumor_predict)
+
+
+def test_brats_accepts_sub_tolerance_offset(tmp_path):
+    study = _brats_study(tmp_path / "study", affines={"flair": _shifted(0.2)})
+    res = run_module("rm_brain_tumor", study, output_dir=tmp_path / "out", predict_fn=_tumor_predict)
+    assert res["metadata"]["spatial_check"] == "passed"
+
+
+def test_brats_preprocessing_requirements(tmp_path):
+    study = _brats_study(tmp_path / "a", zooms=(2.0, 2.0, 2.0))
+    with pytest.raises(PreprocessingError, match="not 1 mm isotropic"):
+        BrainTumorAdapter().run(study, tmp_path / "out", predict_fn=_tumor_predict)
+
+    study = _brats_study(tmp_path / "b", stripped=False)
+    with pytest.raises(PreprocessingError, match="not skull-stripped"):
+        BrainTumorAdapter().run(study, tmp_path / "out", predict_fn=_tumor_predict)
+
+    res = run_module("rm_brain_tumor", study, output_dir=tmp_path / "out2", predict_fn=_tumor_predict,
+                     allow_non_brats=True)
+    assert len(res["metadata"]["preprocessing_warnings"]) == 4  # one per channel
+
+
+def test_brats_converts_mha_with_simpleitk(tmp_path):
+    pytest.importorskip("SimpleITK")
+    import SimpleITK as sitk
+
+    nifti = _brats_study(tmp_path / "nifti")
+    study = tmp_path / "mha"
+    study.mkdir()
+    for f in nifti.iterdir():
+        sitk.WriteImage(sitk.ReadImage(str(f)), str(study / f.name.replace(".nii.gz", ".mha")))
+    # geometry read from the .mha header (LPS) must equal the NIfTI (RAS) affine
+    aff_mha, shape_mha = read_geometry(study / "case_t1.mha")
+    aff_nii, shape_nii = read_geometry(nifti / "case_t1.nii.gz")
+    assert shape_mha == shape_nii and np.allclose(aff_mha, aff_nii, atol=1e-4)
+
+    res = run_module("rm_brain_tumor", study, output_dir=tmp_path / "out", predict_fn=_tumor_predict)
+    assert res["metadata"]["input_formats"] == [".mha"]
+    assert res["metadata"]["converted_to_nifti"] == ["flair", "t1", "t1c", "t2"]
+    assert res["volumes_cm3"]["whole_tumor"] == 0.008
+
+
+@pytest.mark.parametrize("suffix", [".nrrd", ".mhd"])
+def test_unsupported_format_without_simpleitk(tmp_path, monkeypatch, suffix):
+    monkeypatch.setitem(sys.modules, "SimpleITK", None)  # import SimpleITK -> ImportError
+    study = tmp_path / "study"
+    study.mkdir()
+    for name in ["t1c", "t1", "t2", "flair"]:
+        (study / f"case_{name}{suffix}").write_bytes(b"x")
+    with pytest.raises(UnsupportedFormatError, match="Install SimpleITK"):
+        BrainTumorAdapter().run(study, tmp_path / "out", predict_fn=_tumor_predict)
+    (study / "brain.nrrd").write_bytes(b"x")
+    with pytest.raises(UnsupportedFormatError, match="not supported by this backend"):
+        SynthSegAdapter().run(study / "brain.nrrd", tmp_path / "out", backend="freesurfer")
+
+
+def test_lst_converts_plain_nii_to_gz(tmp_path, monkeypatch):
+    study = tmp_path / "study"
+    _save(study / "t1w.nii", np.zeros((6, 6, 6)))
+    _save(study / "flair.nii.gz", np.zeros((6, 6, 6)))
+    seen = {}
+
+    def side_effect(cmd):
+        t1 = Path(cmd[cmd.index("--t1") + 1])
+        seen["t1"] = (t1.name, t1.exists(), t1.parent == study)
+        seen["flair_is_original"] = Path(cmd[cmd.index("--flair") + 1]) == study / "flair.nii.gz"
+        _save(Path(cmd[cmd.index("--output") + 1]) / "space-flair_seg-lst.nii.gz", np.zeros((6, 6, 6)))
+
+    _fake_run(monkeypatch, side_effect)
+    res = run_module("rm_ms_lesions", study, output_dir=tmp_path / "out", device="cpu")
+    assert seen["t1"] == ("t1.nii.gz", True, False) and seen["flair_is_original"]
+    assert res["metadata"]["converted_to_nifti"] == ["t1"] and res["lesion_count"] == 0
+
+
+def test_sequences_are_not_mixed_across_subfolders(tmp_path):
+    study = tmp_path / "study"
+    for name in ["t1c", "t1", "t2"]:
+        _save(study / f"case_{name}.nii.gz", np.zeros((2, 2, 2)))
+    _save(study / "other_study" / "case_flair.nii.gz", np.zeros((2, 2, 2)))
+    with pytest.raises(MissingSequenceError, match="other_study"):
+        BrainTumorAdapter().run(study, tmp_path / "out", predict_fn=_tumor_predict)
+    nested_parent = tmp_path / "parent"
+    _save(nested_parent / "s1" / "t1.nii.gz", np.zeros((2, 2, 2)))
+    with pytest.raises(FileNotFoundError, match="no image directly inside"):
+        rm_common.single_image(nested_parent)
+
+
+def _uid(path: Path, uid: str) -> None:
+    sidecar = path.with_name(path.name.replace(".nii.gz", ".json"))
+    sidecar.write_text(json.dumps({"StudyInstanceUID": uid, "SeriesDescription": "x"}))
+
+
+def test_study_instance_uid_mismatch_rejected(tmp_path):
+    study = _brats_study(tmp_path / "study")
+    for name in ["t1c", "t1", "t2"]:
+        _uid(study / f"case_{name}.nii.gz", "1.2.3.4")
+    _uid(study / "case_flair.nii.gz", "9.9.9.9")
+    with pytest.raises(StudyMismatchError, match="different studies"):
+        run_module("rm_brain_tumor", study, output_dir=tmp_path / "out", predict_fn=_tumor_predict)
+
+
+def test_study_instance_uid_consistent_and_not_leaked(tmp_path):
+    study = _brats_study(tmp_path / "study")
+    for name in ["t1c", "t1", "t2", "flair"]:
+        _uid(study / f"case_{name}.nii.gz", "1.2.3.4.5.6789")
+    res = run_module("rm_brain_tumor", study, output_dir=tmp_path / "out", predict_fn=_tumor_predict,
+                     require_study_uid=True)
+    assert res["metadata"]["study_uid_check"] == "consistent"
+    assert "1.2.3.4.5.6789" not in json.dumps(res)
+
+
+def test_study_instance_uid_required_but_missing(tmp_path):
+    study = _brats_study(tmp_path / "study")
+    _uid(study / "case_t1c.nii.gz", "1.2.3")
+    res = run_module("rm_brain_tumor", study, output_dir=tmp_path / "out", predict_fn=_tumor_predict)
+    assert res["metadata"]["study_uid_check"] == "partial"
+    with pytest.raises(StudyMismatchError, match="required but missing"):
+        run_module("rm_brain_tumor", study, output_dir=tmp_path / "out", predict_fn=_tumor_predict,
+                   require_study_uid=True)
+
+
+def test_prostate_rejects_far_apart_sequences(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEDIMG_ACCEPT_NONCOMMERCIAL", "1")
+    study = tmp_path / "study"
+    _save(study / "pt_t2w.nii.gz", np.zeros((4, 8, 8)))
+    _save(study / "pt_adc.nii.gz", np.zeros((2, 4, 4)), zooms=(2.0, 2.0, 2.0))  # other grid, same centre-ish
+    _save(study / "pt_hbv.nii.gz", np.zeros((4, 8, 8)), affine=_shifted(200.0, axis=2))
+    with pytest.raises(SpatialMismatchError, match="hbv: centre"):
+        run_module("rm_prostate_pirads", study, output_dir=tmp_path / "out", predict_fn=_softmax_fn)
+    _save(study / "pt_hbv.nii.gz", np.zeros((4, 8, 8)))
+    res = run_module("rm_prostate_pirads", study, output_dir=tmp_path / "out", predict_fn=_softmax_fn)
+    assert res["metadata"]["spatial_check"] == "passed"
+
+
+def _assert_no_paths(result, *roots: Path):
+    text = json.dumps(result, default=str)
+    for root in roots:
+        assert str(root) not in text, f"absolute path leaked into results: {root}"
+    for marker in ["nnunet_input", "nnunet_output", "lst_temp", "lst_output", "converted/", "volumes.csv", "qc.csv"]:
+        assert marker not in text
+
+
+def test_results_contain_no_paths_or_intermediates(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEDIMG_ACCEPT_NONCOMMERCIAL", "1")
+
+    # brain tumor (MONAI mock)
+    study = _brats_study(tmp_path / "bt")
+    res = run_module("rm_brain_tumor", study, output_dir=tmp_path / "o_bt", predict_fn=_tumor_predict)
+    _assert_no_paths(res, tmp_path)
+    assert sorted(p.name for p in (tmp_path / "o_bt").iterdir()) == ["brain_tumor_seg.nii.gz"]
+
+    # prostate
+    pst = _prostate_study(tmp_path / "pst")
+    res = run_module("rm_prostate_pirads", pst, output_dir=tmp_path / "o_pst", predict_fn=_softmax_fn)
+    _assert_no_paths(res, tmp_path)
+    assert res["outputs"] == {"detection_map": "cspca_detection_map.npy"}
+    assert sorted(p.name for p in (tmp_path / "o_pst").iterdir()) == ["cspca_detection_map.npy"]
+
+    # synthseg + LST-AI (mocked CLIs that also write junk into their temp dirs)
+    _save(tmp_path / "ss" / "t1.nii.gz", np.zeros((4, 4, 4)))
+    _save(tmp_path / "ms" / "t1.nii.gz", np.zeros((4, 4, 4)))
+    _save(tmp_path / "ms" / "flair.nii.gz", np.zeros((4, 4, 4)))
+
+    def side_effect(cmd):
+        if cmd[0] == "mri_synthseg":
+            out = {cmd[i]: cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i].startswith("--")}
+            Path(out["--vol"]).write_text(VOL_CSV.replace("t1,", f"{out['--i']},"))  # subject = input path
+            Path(out["--qc"]).write_text(QC_CSV)
+            _save(Path(out["--o"]), np.zeros((4, 4, 4)))
+        else:
+            out = Path(cmd[cmd.index("--output") + 1])
+            tmp = Path(cmd[cmd.index("--temp") + 1])
+            _save(tmp / "sub-X_ses-Y_space-mni_desc-stripped_T1w.nii.gz", np.zeros((2, 2, 2)))
+            _save(out / "space-flair_seg-lst.nii.gz", np.zeros((4, 4, 4)))
+
+    _fake_run(monkeypatch, side_effect)
+    res = run_module("rm_synthseg_volumetry", tmp_path / "ss", output_dir=tmp_path / "o_ss", backend="freesurfer")
+    _assert_no_paths(res, tmp_path)
+    res = run_module("rm_ms_lesions", tmp_path / "ms", output_dir=tmp_path / "o_ms", device="cpu")
+    _assert_no_paths(res, tmp_path)
+    assert sorted(p.name for p in (tmp_path / "o_ms").iterdir()) == ["space-flair_seg-lst.nii.gz"]
