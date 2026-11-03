@@ -185,7 +185,11 @@ class MapOf(Spec):
 
 
 class Pattern(Spec):
-    """A string that must fully match ``regex`` (and contain no UID)."""
+    """A string that must fully match a fixed regex (e.g. path-free weight identifiers).
+
+    It must also contain no UID and be left unchanged by the generic scrub
+    (no input names, absolute paths or UIDs).
+    """
 
     def __init__(self, regex: str):
         self.regex = re.compile(regex)
@@ -193,9 +197,11 @@ class Pattern(Spec):
     def clean(self, value: Any, ctx: _Ctx) -> Any:
         if value is None:
             return None
-        if isinstance(value, str) and self.regex.fullmatch(value) and not _UID_IN_TEXT_RE.search(value):
-            return value
-        raise _Reject
+        if not isinstance(value, str) or not self.regex.fullmatch(value) or _UID_IN_TEXT_RE.search(value):
+            raise _Reject
+        if scrub_text(value, ctx.replacements) != value:
+            raise _Reject
+        return value
 
 
 class OneOf(Spec):
