@@ -1,0 +1,50 @@
+# Términos de radiología en español para el parámetro `keyterms` de
+# ElevenLabs Scribe. Editable: agrega o quita términos según tu práctica.
+# Límites validados al cargar (ver asr.load_keyterms): máximo 100 términos,
+# cada uno de hasta 50 caracteres y 5 palabras.
+keyterms:
+  # Encabezados del informe
+  - Indicación
+  - Técnica
+  - Hallazgos
+  - Impresión
+  - Recomendación
+  # Tórax
+  - parénquima pulmonar
+  - senos costofrénicos
+  - silueta cardiomediastínica
+  - índice cardiotorácico
+  - hilios pulmonares
+  - derrame pleural
+  - neumotórax
+  - consolidación
+  - atelectasia
+  - opacidad en vidrio deslustrado
+  - broncograma aéreo
+  - nódulo pulmonar
+  - cardiomegalia
+  - hemidiafragma
+  - mediastino
+  - tráquea centrada
+  - engrosamiento peribronquial
+  - patrón intersticial
+  - enfisema
+  - granuloma calcificado
+  # Técnica y proyección
+  - proyección posteroanterior
+  - proyección lateral
+  - decúbito supino
+  - portátil
+  - contraste endovenoso
+  - Hounsfield
+  # Abdomen y otros
+  - hepatomegalia
+  - esplenomegalia
+  - colelitiasis
+  - hidronefrosis
+  - adenopatías
+  - espondilosis
+  - osteopenia
+  - BI-RADS
+  - TI-RADS
+  - PI-RADS
