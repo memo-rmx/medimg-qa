@@ -160,7 +160,7 @@ def _landmarks(model_id: str, study_path: Path, output_dir: Path, names: list[st
     else:
         sidecar = find_landmark_sidecar(study_path)
         if sidecar is not None:
-            data, source = json.loads(sidecar.read_text(encoding="utf-8")), f"sidecar:{sidecar.name}"
+            data, source = json.loads(sidecar.read_text(encoding="utf-8")), "sidecar"  # file name withheld (may identify the case)
         else:
             res = rx_models.LandmarkAdapter(model_id).run(study_path, output_dir, names=names, **opts)
             data, source = res.metadata, res.metadata["weights"]

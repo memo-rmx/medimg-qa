@@ -17,8 +17,19 @@ from medimg_kaggle.catalog import get_model
 from medimg_kaggle.modules import get_module, registered_implementations, run_module
 from medimg_kaggle.qa import rx_measurements as geo
 
+RX_MODEL_IDS = ["rsna_bone_age", "tube_line_position", "fracture_detection_rx", "cobb_angle_rx", "leg_length_rx",
+                "knee_kl_rx", "ped_acetabular_rx"]
+LICENSE_ENV = ("MEDIMG_ENABLE_MODELS", "MEDIMG_ALLOW_NON_COMMERCIAL", "MEDIMG_ALLOW_GATED")
+
 RX_MODULES = ["rx_tubes_lines", "rx_fracture", "rx_bone_age", "rx_cobb", "rx_leg_length", "rx_knee_kl",
               "rx_ped_acetabular"]
+
+
+@pytest.fixture(autouse=True)
+def _clean_license_env(monkeypatch):
+    """The license gate reads env vars: start every test from a clean environment."""
+    for name in LICENSE_ENV:
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
@@ -185,7 +196,7 @@ def test_rx_leg_length_from_model_predict(tmp_path, npy_image):
     coords = np.array([[0.2, 0.0], [0.2, 0.5], [0.2, 1.0], [0.8, 0.0], [0.8, 0.5], [0.8, 0.75]])
     out = run_module("rx_leg_length", npy_image, output_dir=tmp_path / "o",
                      predict=lambda x: coords, pixel_spacing_mm=[2.0, 2.0], threshold_mm=20,
-                     enable_model=True)
+                     enable_models=RX_MODEL_IDS)
     assert out["length_right"] == 128 and out["length_left"] == 96
     assert out["shorter_side"] == "left" and out["issues"]
 
@@ -206,7 +217,7 @@ def test_rx_ped_acetabular_from_opts(npy_image):
 
 def test_landmark_module_without_any_source_explains(npy_image):
     with pytest.raises(RuntimeError, match="No weights given"):
-        run_module("rx_ped_acetabular", npy_image, enable_model=True)
+        run_module("rx_ped_acetabular", npy_image, enable_models=RX_MODEL_IDS)
 
 
 def test_rx_knee_kl(npy_image, tmp_path):
@@ -216,7 +227,7 @@ def test_rx_knee_kl(npy_image, tmp_path):
         seen["shape"] = x.shape
         return np.array([0.0, 0.1, 0.2, 3.0, 0.5])
 
-    out = run_module("rx_knee_kl", npy_image, output_dir=tmp_path, predict=predict, enable_model=True)
+    out = run_module("rx_knee_kl", npy_image, output_dir=tmp_path, predict=predict, enable_models=RX_MODEL_IDS)
     assert seen["shape"] == (224, 224)
     assert out["kl_grade"] == 3 and out["osteoarthritis"] and out["issues"]
     assert sum(out["kl_probabilities"].values()) == pytest.approx(1, abs=1e-3)
@@ -224,7 +235,7 @@ def test_rx_knee_kl(npy_image, tmp_path):
 
 def test_rx_tubes_lines_requires_license_opt_in(npy_image):
     with pytest.raises(rx_models.LicenseNotAcceptedError):
-        run_module("rx_tubes_lines", npy_image, predict=lambda x: np.zeros(11), enable_model=True)
+        run_module("rx_tubes_lines", npy_image, predict=lambda x: np.zeros(11), enable_models=RX_MODEL_IDS)
 
 
 def test_rx_tubes_lines_flags(npy_image, tmp_path):
@@ -233,7 +244,7 @@ def test_rx_tubes_lines_flags(npy_image, tmp_path):
     logits[rx_models.RANZCR_LABELS.index("CVC - Borderline")] = 2.0
     logits[rx_models.RANZCR_LABELS.index("CVC - Normal")] = 1.0
     out = run_module("rx_tubes_lines", npy_image, output_dir=tmp_path, predict=lambda x: logits,
-                     accept_license=True, enable_model=True)
+                     allow_non_commercial=True, enable_models=RX_MODEL_IDS)
     assert out["devices_detected"]["ETT"] and out["devices_detected"]["CVC"] and not out["devices_detected"]["NGT"]
     assert any(i.startswith("ETT possible malposition") for i in out["issues"])
     assert any(i.startswith("CVC borderline") for i in out["issues"])
@@ -242,8 +253,8 @@ def test_rx_tubes_lines_flags(npy_image, tmp_path):
 
 def test_rx_tubes_lines_wrong_output_size(npy_image):
     with pytest.raises(ValueError, match="expected 11"):
-        run_module("rx_tubes_lines", npy_image, predict=lambda x: np.zeros(3), accept_license=True,
-                   enable_model=True)
+        run_module("rx_tubes_lines", npy_image, predict=lambda x: np.zeros(3), allow_non_commercial=True,
+                   enable_models=RX_MODEL_IDS)
 
 
 def test_rx_bone_age_with_order_sex_and_age(npy_image, tmp_path):
@@ -254,7 +265,7 @@ def test_rx_bone_age_with_order_sex_and_age(npy_image, tmp_path):
         return 150.0
 
     out = run_module("rx_bone_age", npy_image, output_dir=tmp_path, predict=predict,
-                     order={"patient_sex": "F", "age_years": 10}, enable_model=True)
+                     order={"patient_sex": "F", "age_years": 10}, enable_models=RX_MODEL_IDS)
     assert calls == {"dtype": np.uint8, "female": 1}
     assert out["bone_age_years"] == 12.5 and out["delta_months"] == 30
     assert out["issues"] and "advanced" in out["issues"][0]
@@ -262,7 +273,7 @@ def test_rx_bone_age_with_order_sex_and_age(npy_image, tmp_path):
 
 def test_rx_bone_age_requires_sex(npy_image):
     with pytest.raises(ValueError, match="sex"):
-        run_module("rx_bone_age", npy_image, predict=lambda *a: 100.0, enable_model=True)
+        run_module("rx_bone_age", npy_image, predict=lambda *a: 100.0, enable_models=RX_MODEL_IDS)
 
 
 class _FakeBoxes:
@@ -279,14 +290,14 @@ class _FakeYolo:
 
 
 def test_rx_fracture_with_mock_yolo(npy_image, tmp_path):
-    out = run_module("rx_fracture", npy_image, output_dir=tmp_path, model=_FakeYolo(), enable_model=True)
+    out = run_module("rx_fracture", npy_image, output_dir=tmp_path, model=_FakeYolo(), enable_models=RX_MODEL_IDS)
     assert out["fracture_suspected"] and len(out["detections"]) == 2
     assert out["detections"][0]["label"] == "fracture" and len(out["issues"]) == 1
 
 
 def test_rx_fracture_without_weights_explains(npy_image):
     with pytest.raises(RuntimeError, match="weights"):
-        run_module("rx_fracture", npy_image, enable_model=True)
+        run_module("rx_fracture", npy_image, enable_models=RX_MODEL_IDS)
 
 
 # ------------------------------------------------------------------ torch path (fake torch)
@@ -345,7 +356,7 @@ def fake_torch(monkeypatch):
 def test_torchscript_checkpoint_path(fake_torch, npy_image, tmp_path):
     ckpt = tmp_path / "kl.pt"
     ckpt.write_bytes(b"fake")
-    out = run_module("rx_knee_kl", npy_image, checkpoint=str(ckpt), enable_model=True)
+    out = run_module("rx_knee_kl", npy_image, checkpoint=str(ckpt), enable_models=RX_MODEL_IDS)
     assert fake_torch["path"] == str(ckpt) and out["kl_grade"] == 0
     assert out["weights"].startswith("torchscript:")
 
@@ -360,7 +371,7 @@ def test_bone_age_hf_style_model(fake_torch, npy_image, tmp_path):
             return _FakeTensor(np.array([96.0]))
 
     out = run_module("rx_bone_age", npy_image, output_dir=tmp_path, model=FakeBoneAge(), sex="M",
-                     enable_model=True)
+                     enable_models=RX_MODEL_IDS)
     assert out["bone_age_months"] == 96 and out["chronological_age_months"] is None and not out["issues"]
 
 
@@ -406,14 +417,17 @@ def test_kaggle_runner_end_to_end_rx_ped_acetabular(tmp_path, dicom_image, monke
 def test_default_enabled_false_enforced_for_every_rx_entry(model_id):
     entry = get_model(model_id)
     assert entry["default_enabled"] is False
-    with pytest.raises(rx_models.ModelDisabledError, match="enable_model=True"):
+    with pytest.raises(rx_models.ModelDisabledError, match="enable_models"):
         rx_models.check_license(model_id, {})
+    with pytest.raises(rx_models.ModelDisabledError):  # another id does not enable this one
+        rx_models.check_license(model_id, {"enable_models": ["some_other_model"]})
     if {"non_commercial", "gated"} & set(entry["license_flags"]):
         with pytest.raises(rx_models.LicenseNotAcceptedError):
-            rx_models.check_license(model_id, {"enable_model": True})
-        assert rx_models.check_license(model_id, {"enable_model": True, "accept_license": True})
+            rx_models.check_license(model_id, {"enable_models": [model_id]})
+        assert rx_models.check_license(model_id, {"enable_models": [model_id], "allow_non_commercial": True,
+                                                  "allow_gated": True})
     else:
-        assert rx_models.check_license(model_id, {"enable_model": True}) == entry["license_flags"]
+        assert rx_models.check_license(model_id, {"enable_models": [model_id]}) == entry["license_flags"]
 
 
 def test_custom_entry_blocked_end_to_end_without_enable(npy_image):
@@ -484,12 +498,12 @@ def test_verify_snapshot_rejects_cross_repo_auto_map(tmp_path):
 @pytest.mark.parametrize("revision", [None, "main", "v1.0", "abc123", "g" * 40])
 def test_bone_age_rejects_unpinned_revision(npy_image, revision):
     with pytest.raises(ValueError, match="40-character commit SHA"):
-        run_module("rx_bone_age", npy_image, sex="F", revision=revision, enable_model=True)
+        run_module("rx_bone_age", npy_image, sex="F", revision=revision, enable_models=RX_MODEL_IDS)
 
 
 def test_bone_age_rejects_missing_hashes(npy_image):
     with pytest.raises(rx_models.ArtifactIntegrityError, match="artifact_sha256"):
-        run_module("rx_bone_age", npy_image, sex="F", revision="a" * 40, enable_model=True)
+        run_module("rx_bone_age", npy_image, sex="F", revision="a" * 40, enable_models=RX_MODEL_IDS)
 
 
 @pytest.fixture
@@ -526,7 +540,7 @@ def test_bone_age_pinned_and_verified_load(npy_image, tmp_path, fake_hub):
     snap, hashes, calls = fake_hub
     sha = "0123456789abcdef0123456789abcdef01234567"
     out = run_module("rx_bone_age", npy_image, output_dir=tmp_path / "o", sex="F", revision=sha,
-                     artifact_sha256=hashes, enable_model=True)
+                     artifact_sha256=hashes, enable_models=RX_MODEL_IDS)
     assert calls["download"] == ("ianpan/bone-age", sha)
     path, kw = calls["load"]
     assert path == str(snap) and kw == {"trust_remote_code": True, "local_files_only": True}
@@ -538,7 +552,7 @@ def test_bone_age_tampered_snapshot_never_loaded(npy_image, fake_hub):
     (snap / "modeling.py").write_text("import os; os.system('x')\n")
     with pytest.raises(rx_models.ArtifactIntegrityError, match="mismatch"):
         run_module("rx_bone_age", npy_image, sex="F", revision="b" * 40, artifact_sha256=hashes,
-                   enable_model=True)
+                   enable_models=RX_MODEL_IDS)
     assert "load" not in calls
 
 
@@ -580,5 +594,166 @@ def test_leg_length_explicit_calibrated_spacing_is_assessed(dicom_image):
 
 def test_leg_length_model_path_uses_only_calibrated_header(dicom_image):
     coords = np.array([[0.2, 0.0], [0.2, 0.5], [0.2, 1.0], [0.8, 0.0], [0.8, 0.5], [0.8, 0.5]])
-    out = run_module("rx_leg_length", dicom_image.parent, predict=lambda x: coords, enable_model=True)
+    out = run_module("rx_leg_length", dicom_image.parent, predict=lambda x: coords, enable_models=RX_MODEL_IDS)
     assert out["assessment"] == "not_assessable" and out["pixel_spacing_mm"] is None
+
+
+# ------------------------------------------------------------------ Codex review 2: unified gate, no paths
+
+
+def test_gate_errors_are_common_license_error():
+    assert issubclass(rx_models.ModelDisabledError, rx_models.LicenseError)
+    assert issubclass(rx_models.LicenseNotAcceptedError, rx_models.LicenseError)
+    assert issubclass(rx_models.LicenseError, PermissionError)
+
+
+def test_gate_enabled_by_env_vars(monkeypatch):
+    with pytest.raises(rx_models.ModelDisabledError):
+        rx_models.check_license("knee_kl_rx", {})
+    monkeypatch.setenv("MEDIMG_ENABLE_MODELS", "cobb_angle_rx, knee_kl_rx")
+    assert rx_models.check_license("knee_kl_rx", {}) == ["custom"]
+    assert rx_models.check_license("cobb_angle_rx", {}) == ["custom"]
+    with pytest.raises(rx_models.ModelDisabledError):
+        rx_models.check_license("leg_length_rx", {})
+    # explicit kwarg overrides the env var
+    with pytest.raises(rx_models.ModelDisabledError):
+        rx_models.check_license("knee_kl_rx", {"enable_models": []})
+
+
+@pytest.mark.parametrize("value", ["1", "true", "YES", "on"])
+def test_allow_non_commercial_env_var(monkeypatch, value):
+    monkeypatch.setenv("MEDIMG_ENABLE_MODELS", "tube_line_position")
+    with pytest.raises(rx_models.LicenseNotAcceptedError, match="allow_non_commercial"):
+        rx_models.check_license("tube_line_position", {})
+    monkeypatch.setenv("MEDIMG_ALLOW_NON_COMMERCIAL", value)
+    assert "non_commercial" in rx_models.check_license("tube_line_position", {})
+    with pytest.raises(rx_models.LicenseNotAcceptedError):  # explicit False beats the env var
+        rx_models.check_license("tube_line_position", {"allow_non_commercial": False})
+
+
+def test_allow_gated_kwarg_and_env(monkeypatch):
+    monkeypatch.setattr(rx_models, "get_model",
+                        lambda mid: {"license_flags": ["gated"], "default_enabled": False})
+    with pytest.raises(rx_models.LicenseNotAcceptedError, match="allow_gated"):
+        rx_models.check_license("g", {"enable_models": ["g"], "allow_non_commercial": True})
+    assert rx_models.check_license("g", {"enable_models": ["g"], "allow_gated": True}) == ["gated"]
+    monkeypatch.setenv("MEDIMG_ENABLE_MODELS", "g")
+    monkeypatch.setenv("MEDIMG_ALLOW_GATED", "1")
+    assert rx_models.check_license("g", {}) == ["gated"]
+
+
+def test_old_option_names_no_longer_enable(npy_image, monkeypatch):
+    with pytest.raises(rx_models.ModelDisabledError):
+        rx_models.check_license("knee_kl_rx", {"enable_model": True, "accept_license": True})
+    with pytest.raises(rx_models.LicenseNotAcceptedError):
+        rx_models.check_license("tube_line_position", {"enable_models": ["tube_line_position"],
+                                                       "accept_license": True})
+    monkeypatch.setenv("MEDIMG_ENABLE_MODEL", "knee_kl_rx")  # old-style singular name: ignored
+    with pytest.raises(rx_models.ModelDisabledError):
+        run_module("rx_knee_kl", npy_image, predict=lambda x: np.zeros(5), enable_model=True)
+
+
+def test_run_module_enabled_via_env(npy_image, tmp_path, monkeypatch):
+    monkeypatch.setenv("MEDIMG_ENABLE_MODELS", "knee_kl_rx")
+    out = run_module("rx_knee_kl", npy_image, output_dir=tmp_path, predict=lambda x: np.array([5.0, 0, 0, 0, 0]))
+    assert out["kl_grade"] == 0
+
+
+def test_weights_id_stable_and_path_free(tmp_path):
+    d1, d2 = tmp_path / "Garcia_Juan_case" / "a", tmp_path / "other"
+    d1.mkdir(parents=True)
+    d2.mkdir()
+    (d1 / "secret_ckpt_name.pt").write_bytes(b"synthetic weights" * 1000)
+    (d2 / "renamed.pt").write_bytes(b"synthetic weights" * 1000)
+    a = rx_models.weights_id("torchscript", "knee_kl_rx", d1 / "secret_ckpt_name.pt")
+    assert a == rx_models.weights_id("torchscript", "knee_kl_rx", d1 / "secret_ckpt_name.pt")
+    assert a == rx_models.weights_id("torchscript", "knee_kl_rx", d2 / "renamed.pt")  # content, not name
+    assert a.startswith("torchscript:knee_kl_rx:sha256-") and len(a.rsplit("-", 1)[1]) == 16
+    (d2 / "renamed.pt").write_bytes(b"different")
+    assert a != rx_models.weights_id("torchscript", "knee_kl_rx", d2 / "renamed.pt")
+    assert "secret" not in a and "Garcia" not in a
+
+
+def test_torchscript_result_contains_no_checkpoint_path(fake_torch, npy_image, tmp_path):
+    ckpt_dir = tmp_path / "Doe_Jane_weights_dir"
+    ckpt_dir.mkdir()
+    ckpt = ckpt_dir / "private_kl_checkpoint.pt"
+    ckpt.write_bytes(b"fake")
+    out = run_module("rx_knee_kl", npy_image, output_dir=tmp_path / "o", checkpoint=str(ckpt),
+                     enable_models=["knee_kl_rx"])
+    out.pop("output_path")  # output location chosen by the caller, not the checkpoint
+    dumped = json.dumps(out)
+    for needle in (str(ckpt), str(ckpt_dir), "Doe_Jane_weights_dir", "private_kl_checkpoint", str(tmp_path)):
+        assert needle not in dumped
+    assert out["weights"] == rx_models.weights_id("torchscript", "knee_kl_rx", ckpt)
+    assert out["weights"].startswith("torchscript:knee_kl_rx:sha256-")
+    on_disk = (tmp_path / "o" / "rx_knee_kl.json").read_text()
+    assert "private_kl_checkpoint" not in on_disk and "Doe_Jane" not in on_disk
+
+
+def test_landmark_model_result_contains_no_checkpoint_path(fake_torch, npy_image, tmp_path):
+    import torch
+
+    coords = np.array([[0.1, 0.5], [0.0, 0.4], [0.9, 0.5], [1.0, 0.45]])
+
+    class LM:
+        def eval(self):
+            return self
+
+        def __call__(self, t):
+            return _FakeTensor(coords)
+
+    torch.jit = types.SimpleNamespace(load=lambda path, map_location=None: LM())
+    ckpt = tmp_path / "Doe_Jane_lm" / "landmarks_private.pt"
+    ckpt.parent.mkdir()
+    ckpt.write_bytes(b"lm")
+    out = run_module("rx_ped_acetabular", npy_image, output_dir=tmp_path / "o", checkpoint=str(ckpt),
+                     enable_models=["ped_acetabular_rx"])
+    out.pop("output_path")
+    dumped = json.dumps(out)
+    assert "landmarks_private" not in dumped and "Doe_Jane" not in dumped and str(tmp_path) not in dumped
+    assert out["landmark_source"] == rx_models.weights_id("torchscript", "ped_acetabular_rx", ckpt)
+    side = json.loads((tmp_path / "o" / "ped_acetabular_rx_landmarks.json").read_text())
+    assert "landmarks_private" not in json.dumps(side)
+
+
+def test_yolo_result_contains_no_weights_path(npy_image, tmp_path, monkeypatch):
+    weights = tmp_path / "Doe_Jane_yolo" / "wrist_private.pt"
+    weights.parent.mkdir()
+    weights.write_bytes(b"yolo synthetic")
+    fake = types.ModuleType("ultralytics")
+    fake.YOLO = lambda path: _FakeYolo()
+    monkeypatch.setitem(sys.modules, "ultralytics", fake)
+    out = run_module("rx_fracture", npy_image, output_dir=tmp_path / "o", weights=str(weights),
+                     enable_models=["fracture_detection_rx"])
+    out.pop("output_path")
+    dumped = json.dumps(out)
+    assert "wrist_private" not in dumped and "Doe_Jane" not in dumped and str(tmp_path) not in dumped
+    assert out["weights"] == rx_models.weights_id("yolo", "fracture_detection_rx", weights)
+
+
+def test_sidecar_source_has_no_file_name(tmp_path):
+    img = tmp_path / "Doe_Jane_1970.npy"
+    np.save(img, np.zeros((20, 20), dtype=np.float32))
+    lm = {"triradiate_right": [3, 10], "triradiate_left": [7, 10],
+          "acetabular_roof_right": [0, 9], "acetabular_roof_left": [10, 7]}
+    (tmp_path / "Doe_Jane_1970.landmarks.json").write_text(json.dumps({"landmarks": lm}))
+    out = run_module("rx_ped_acetabular", img, output_dir=tmp_path / "o")
+    out.pop("output_path")
+    assert out["landmark_source"] == "sidecar" and "Doe_Jane" not in json.dumps(out)
+
+
+def test_error_messages_have_no_paths(fake_torch, tmp_path):
+    missing = tmp_path / "Doe_Jane" / "nothing.pt"
+    with pytest.raises(FileNotFoundError) as e1:
+        rx_models.load_torchscript(missing, "cpu")
+    assert "Doe_Jane" not in str(e1.value)
+    with pytest.raises(FileNotFoundError) as e2:
+        rx_models.load_rx_image(missing)
+    assert "Doe_Jane" not in str(e2.value)
+    snap = tmp_path / "Doe_Jane_snapshot"
+    snap.mkdir()
+    (snap / "model.safetensors").write_bytes(b"x")
+    with pytest.raises(rx_models.ArtifactIntegrityError) as e3:
+        rx_models.verify_snapshot(snap, {"model.safetensors": "0" * 64})
+    assert "Doe_Jane" not in str(e3.value)

@@ -4,9 +4,17 @@ Every heavy dependency (torch, transformers, ultralytics, pydicom, PIL) is
 imported lazily, so this module imports fine in a bare environment and the
 test-suite can exercise it with mocks and synthetic arrays only.
 
-Model sources and weight licenses live in ``models/catalog/rx.yaml``. Weights
-flagged ``non_commercial`` or ``gated`` there are never loaded unless the
-caller passes ``accept_license=True`` (see :func:`check_license`).
+Model sources and weight licenses live in ``models/catalog/rx.yaml``. The
+license gate (:func:`check_license`) uses the same option names and semantics
+as the common contract (``qa/license_audit.ensure_model_allowed``): entries
+with ``default_enabled: false`` need their id in ``enable_models``, weights
+flagged ``non_commercial`` / ``gated`` need ``allow_non_commercial`` /
+``allow_gated``. Each option falls back to its environment variable when not
+given (``MEDIMG_ENABLE_MODELS``, ``MEDIMG_ALLOW_NON_COMMERCIAL``,
+``MEDIMG_ALLOW_GATED``).
+
+Results never contain local paths: loaded weights are reported as
+``<format>:<catalog id>:sha256-<16 hex>`` (see :func:`weights_id`).
 
 Common options accepted by the adapters below:
 
@@ -22,18 +30,21 @@ Common options accepted by the adapters below:
     tests and for non-torch runtimes such as ONNX Runtime).
 ``device``
     ``"cpu"``/``"cuda"``; defaults to CUDA when available.
-``enable_model``
-    Required for every catalog entry with ``default_enabled: false`` (all RX
-    P2 entries, including ``custom``-licensed ones): an explicit opt-in after
-    reviewing the entry's license and source.
-``accept_license``
-    Additionally required for weights flagged non-commercial/gated.
+``enable_models``
+    List of catalog ids allowed to run although they are ``default_enabled:
+    false`` (every RX P2 entry, ``custom``-licensed ones included). Default:
+    ``MEDIMG_ENABLE_MODELS`` (comma separated ids).
+``allow_non_commercial`` / ``allow_gated``
+    Additionally required for weights flagged ``non_commercial`` / ``gated``.
+    Default: ``MEDIMG_ALLOW_NON_COMMERCIAL`` / ``MEDIMG_ALLOW_GATED``
+    (``1``/``true``/``yes``/``on``).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,42 +54,86 @@ from ..catalog import get_model
 from .base import Adapter, RunResult
 
 RESTRICTED_FLAGS = {"non_commercial", "gated"}
+_TRUE = {"1", "true", "yes", "on"}
 
 # --------------------------------------------------------------------------
-# License gate
+# License gate (same option names/semantics as qa/license_audit in the common contract)
 # --------------------------------------------------------------------------
 
 
-class LicenseNotAcceptedError(PermissionError):
+class LicenseError(PermissionError):
+    """Raised when a model may not run under the license gate."""
+
+
+class LicenseNotAcceptedError(LicenseError):
     """Raised when restricted (non-commercial/gated) weights are used without opt-in."""
 
 
-class ModelDisabledError(PermissionError):
-    """Raised when a catalog entry with ``default_enabled: false`` runs without ``enable_model=True``."""
+class ModelDisabledError(LicenseError):
+    """Raised when a ``default_enabled: false`` entry runs without being listed in ``enable_models``."""
+
+
+def _env_true(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in _TRUE
+
+
+def _id_set(value: Any) -> set[str]:
+    if isinstance(value, str):
+        value = value.split(",")
+    return {str(x).strip() for x in value if str(x).strip()}
 
 
 def check_license(model_id: str, opts: dict[str, Any]) -> list[str]:
-    """Return the catalog license flags; raise unless the entry is enabled and accepted.
+    """Return the catalog license flags; raise :class:`LicenseError` unless the model may run.
 
-    ``default_enabled`` is fail-closed: a missing value counts as false.
+    * ``default_enabled`` false (or missing: fail-closed for RX) -> ``model_id``
+      must be in ``enable_models`` (list of ids; default ``MEDIMG_ENABLE_MODELS``).
+    * ``non_commercial`` -> ``allow_non_commercial`` (default ``MEDIMG_ALLOW_NON_COMMERCIAL``).
+    * ``gated`` -> ``allow_gated`` (default ``MEDIMG_ALLOW_GATED``), after accepting the upstream terms.
+
+    An option passed explicitly (not ``None``) overrides its environment variable.
     """
     entry = get_model(model_id)
     flags = list(entry.get("license_flags") or [])
-    if entry.get("default_enabled") is not True and not opts.get("enable_model"):
+    enable = opts.get("enable_models")
+    enabled = _id_set(enable) if enable is not None else _id_set(os.environ.get("MEDIMG_ENABLE_MODELS", ""))
+    allow_nc = opts.get("allow_non_commercial")
+    allow_nc = _env_true("MEDIMG_ALLOW_NON_COMMERCIAL") if allow_nc is None else bool(allow_nc)
+    allow_gated = opts.get("allow_gated")
+    allow_gated = _env_true("MEDIMG_ALLOW_GATED") if allow_gated is None else bool(allow_gated)
+    sources = entry.get("license_source") or "the catalog entry"
+    if entry.get("default_enabled") is not True and model_id not in enabled:
         raise ModelDisabledError(
             f"{model_id!r} is default_enabled: false in models/catalog/rx.yaml (license_flags={flags}; "
-            f"weights license: {entry.get('license_weights', 'unknown')}). Review "
-            f"{entry.get('license_source') or 'the catalog entry'} and pass enable_model=True to run it."
+            f"weights license: {entry.get('license_weights', 'unknown')}). Review {sources} and pass "
+            f"enable_models=[{model_id!r}] (or MEDIMG_ENABLE_MODELS={model_id}) to run it."
         )
-    restricted = sorted(RESTRICTED_FLAGS.intersection(flags))
-    if restricted and not opts.get("accept_license"):
+    blocked = []
+    if "non_commercial" in flags and not allow_nc:
+        blocked.append("non_commercial (allow_non_commercial=True / MEDIMG_ALLOW_NON_COMMERCIAL=1)")
+    if "gated" in flags and not allow_gated:
+        blocked.append("gated (accept the upstream terms, then allow_gated=True / MEDIMG_ALLOW_GATED=1)")
+    if blocked:
         raise LicenseNotAcceptedError(
-            f"Weights for {model_id!r} are flagged {restricted} in models/catalog/rx.yaml "
-            f"({entry.get('license_weights', 'unknown')}). They are disabled by default; "
-            f"review the terms ({entry.get('license_source', 'see catalog')}) and pass "
-            f"accept_license=True to run them."
+            f"Weights for {model_id!r} are restricted in models/catalog/rx.yaml "
+            f"({entry.get('license_weights', 'unknown')}) and disabled by default. Review the terms "
+            f"({sources}) and opt in: " + "; ".join(blocked) + "."
         )
     return flags
+
+
+def weights_id(kind: str, model_id: str, path: Path | str | None = None) -> str:
+    """Path-free identifier of the weights actually loaded.
+
+    ``<kind>:<catalog id>:sha256-<first 16 hex of the sha256 of the file content>``.
+    The full file content is hashed (streamed in 1 MiB chunks): RX checkpoints
+    are tens to a few hundred MB, so reading them once is cheap next to loading
+    them, and a content hash, unlike name+size, identifies the exact weights.
+    Never includes the local path, file or folder name.
+    """
+    if path is None:
+        return f"{kind}:{model_id}"
+    return f"{kind}:{model_id}:sha256-{sha256_file(Path(path))[:16]}"
 
 
 # --------------------------------------------------------------------------
@@ -111,7 +166,7 @@ def _pick_file(path: Path) -> Path:
     dicoms = [p for p in files if p.suffix.lower() == ".dcm"]
     chosen = (dicoms or files or [None])[0]
     if chosen is None:
-        raise FileNotFoundError(f"no files found under {path}")
+        raise FileNotFoundError("no files found in the input directory")
     return chosen
 
 
@@ -174,7 +229,7 @@ def load_rx_image(input_path: Path | str, accept_estimated_magnification: bool =
 
     input_path = Path(input_path)
     if not input_path.exists():
-        raise FileNotFoundError(f"input not found: {input_path}")
+        raise FileNotFoundError("input not found (path withheld from results)")
     path = _pick_file(input_path)
     suffix = path.suffix.lower()
 
@@ -319,7 +374,7 @@ def load_torchscript(checkpoint: Path | str, device: str) -> Any:
         raise RuntimeError("PyTorch is required to load checkpoints: `pip install torch`.") from exc
     checkpoint = Path(checkpoint)
     if not checkpoint.exists():
-        raise FileNotFoundError(f"checkpoint not found: {checkpoint}")
+        raise FileNotFoundError("checkpoint not found (path withheld from results)")
     model = torch.jit.load(str(checkpoint), map_location=device)
     model.eval()
     return model
@@ -349,7 +404,7 @@ def build_predictor(model_id: str, opts: dict[str, Any]) -> tuple[Callable[[Any]
                 f"Check their license first: {entry.get('license_weights', 'unknown')}."
             )
         model = load_torchscript(checkpoint, device)
-        source = f"torchscript:{checkpoint}"
+        source = weights_id("torchscript", model_id, checkpoint)
     elif hasattr(model, "to"):
         model.to(device)
 
@@ -509,7 +564,7 @@ def verify_snapshot(local_dir: Path, expected: dict[str, str]) -> dict[str, str]
     if mismatched:
         problems.append(f"sha256 mismatch: {mismatched}")
     if problems:
-        raise ArtifactIntegrityError(f"snapshot {local_dir} failed verification: " + "; ".join(problems))
+        raise ArtifactIntegrityError("snapshot failed verification: " + "; ".join(problems))
     config = local_dir / "config.json"
     if config.exists():
         auto_map = json.loads(config.read_text(encoding="utf-8")).get("auto_map") or {}
@@ -640,7 +695,9 @@ class FractureYoloAdapter(Adapter):
             from ultralytics import YOLO
         except ImportError as exc:
             raise RuntimeError("ultralytics is not installed: `pip install ultralytics`.") from exc
-        return YOLO(str(weights)), f"yolo:{weights}"
+        if not Path(weights).exists():
+            raise FileNotFoundError("YOLO weights not found (path withheld from results)")
+        return YOLO(str(weights)), weights_id("yolo", self.model_id, weights)
 
     def run(self, input_path: Path, output_dir: Path, **opts: Any) -> RunResult:
         import numpy as np

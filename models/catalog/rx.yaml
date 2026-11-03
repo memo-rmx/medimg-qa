@@ -61,8 +61,10 @@ models:
   # Extra fields: license_source (URL backing license_weights), license_verified
   # (how it was checked), default_enabled (fail-closed gate enforced by
   # adapters.rx_models.check_license: false or missing = refuses to run unless
-  # the caller passes enable_model=True; non_commercial/gated additionally need
-  # accept_license=True), license_obligations (per component: weights vs code).
+  # the id is in enable_models / MEDIMG_ENABLE_MODELS; non_commercial/gated
+  # additionally need allow_non_commercial / allow_gated or
+  # MEDIMG_ALLOW_NON_COMMERCIAL / MEDIMG_ALLOW_GATED), license_obligations
+  # (per component: weights vs code).
   # Verification note (2026-11-03): huggingface.co and github.com were not
   # reachable from the build sandbox; license facts below come from web-search
   # extracts of the model cards / dataset pages and MUST be re-checked on the
@@ -116,7 +118,7 @@ models:
     pip_install: pip install torch pydicom
     notes: >
       Backs rx_tubes_lines (TubesLinesAdapter). Disabled by default: needs an
-      explicit checkpoint AND accept_license=True. Checkpoint contract: input
+      explicit checkpoint AND allow_non_commercial=True. Checkpoint contract: input
       (1,1,512,512) float in [0,1]; output 11 logits in RANZCR label order.
 
   - id: fracture_detection_rx

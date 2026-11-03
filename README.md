@@ -193,11 +193,21 @@ Fuentes y licencias de pesos en `models/catalog/rx.yaml` (`license_source`, `def
 
 - `rx_bone_age`: `ianpan/bone-age` (licencia sin confirmar → desactivado). `trust_remote_code` solo con `revision=` = SHA de commit completo auditado y `artifact_sha256` de todos los archivos .py/.json/pesos (o `hf_revision`/`artifact_sha256` en el catálogo, hoy vacíos); se descarga, verifica y carga con `local_files_only=True`. Requiere sexo (`sex=`, `patient_sex` en el sidecar de orden o `PatientSex`); compara con `age_years`/`age_months` si se da.
 - `rx_fracture`: YOLOv8 con pesos GRAZPEDWRI-DX indicados explícitamente (`weights=`); solo muñeca pediátrica. Obligaciones separadas en `license_obligations`: pesos MIT (conservar aviso) vs. código Ultralytics AGPL-3.0 (copyleft, también por uso en red).
-- `rx_tubes_lines`: contrato de 11 etiquetas RANZCR CLiP; pesos **no comerciales** → requiere `checkpoint=` y `accept_license=True`.
+- `rx_tubes_lines`: contrato de 11 etiquetas RANZCR CLiP; pesos **no comerciales** → requiere `checkpoint=`, `enable_models=["tube_line_position"]` y `allow_non_commercial=True`.
 - `rx_knee_kl`: clasificador KL 0-4 (checkpoint TorchScript del usuario; licencia de KneeNet sin verificar).
 - `rx_cobb`, `rx_leg_length`, `rx_ped_acetabular`: medición geométrica sobre landmarks de un sidecar `<imagen>.landmarks.json` (o `landmarks.json` dentro del directorio DICOM), de `landmarks=` o de un modelo de landmarks TorchScript (`checkpoint=`).
 
-Todas las entradas RX tienen `default_enabled: false` (también las `custom`): ningún modelo corre sin `enable_model=True`, y los `non_commercial`/`gated` además exigen `accept_license=True`. Los landmarks manuales no necesitan modelo.
+Todas las entradas RX que usan estos módulos tienen `default_enabled: false` (también las `custom`). El bloqueo de licencias usa los mismos nombres y semántica que el contrato común (`license_audit`):
+
+| Caso | Cómo habilitarlo |
+|---|---|
+| `default_enabled: false` | `enable_models=["id_del_catálogo", ...]` · `MEDIMG_ENABLE_MODELS=id1,id2` |
+| `non_commercial` | `allow_non_commercial=True` · `MEDIMG_ALLOW_NON_COMMERCIAL=1` |
+| `gated` | aceptar antes los términos upstream, y luego `allow_gated=True` · `MEDIMG_ALLOW_GATED=1` |
+
+Las variables de entorno aceptan `1`/`true`/`yes`/`on`; un kwarg explícito tiene prioridad sobre su variable. En Kaggle (`runner_template.py`) se usan las variables de entorno. Las opciones antiguas `enable_model`/`accept_license` ya no existen y no habilitan nada. Los landmarks manuales no necesitan modelo.
+
+Los resultados nunca incluyen rutas locales: el campo `weights` identifica los pesos como `<formato>:<id del catálogo>:sha256-<16 hex>` (prefijo del SHA-256 del contenido completo del archivo, leído en bloques; se eligió el contenido y no nombre+tamaño porque identifica exactamente los pesos y el costo es pequeño frente a cargarlos). `landmark_source` de un sidecar es solo `sidecar`, y los mensajes de error no incluyen rutas.
 
 Umbrales en mm (`rx_leg_length`) solo con calibración válida en el plano del paciente: `pixel_spacing_mm` explícito, `PixelSpacing` con `PixelSpacingCalibrationType`, o (opt-in `accept_estimated_magnification=True`) `ImagerPixelSpacing / EstimatedRadiographicMagnificationFactor`. `ImagerPixelSpacing` sin corrección → `assessment: not_assessable`.
 
