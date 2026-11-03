@@ -78,7 +78,24 @@ def _run_rx_chest(study_path: Path, **opts: Any) -> dict[str, Any]:
 def _run_common_technical_qa(study_path: Path, **opts: Any) -> dict[str, Any]:
     from .qa import technical_qa
 
-    return technical_qa.run(study_path, order=opts.get("order"))
+    return technical_qa.run(study_path, order=opts.get("order"), max_files=opts.get("max_files"))
+
+
+def _run_common_prior_comparison(study_path: Path, **opts: Any) -> dict[str, Any]:
+    from .qa import prior_comparison
+
+    thresholds = {k: v for k, v in opts.items() if k in prior_comparison.DEFAULTS}
+    return prior_comparison.run(study_path, prior=opts.get("prior"), **thresholds)
+
+
+def _run_common_license_audit(study_path: Path | None = None, **opts: Any) -> dict[str, Any]:
+    """Audit the whole catalog; ``study_path`` may point to a catalog dir (else the default)."""
+    from .qa import license_audit
+
+    catalog = opts.get("catalog_path")
+    if catalog is None and study_path is not None and Path(study_path).exists():
+        catalog = study_path
+    return license_audit.run(catalog)
 
 
 def _run_common_report_qa(study_path: Path, **opts: Any) -> dict[str, Any]:
@@ -101,6 +118,8 @@ _IMPLEMENTATIONS: dict[str, Callable[..., dict[str, Any]]] = {
     "rx_chest": _run_rx_chest,
     "common_technical_qa": _run_common_technical_qa,
     "common_report_qa": _run_common_report_qa,
+    "common_prior_comparison": _run_common_prior_comparison,
+    "common_license_audit": _run_common_license_audit,
 }
 
 

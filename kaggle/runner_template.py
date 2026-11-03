@@ -93,6 +93,10 @@ def main() -> int:
 
     if MODULE_ID == "common_report_qa":
         inputs = sorted(p for p in dataset_dir.rglob("*.txt") if not p.name.endswith(".order.txt"))
+    elif MODULE_ID == "common_prior_comparison":
+        # Current-study JSON files; the prior comes from a <stem>.prior.json sidecar.
+        inputs = sorted(p for p in dataset_dir.rglob("*.json")
+                        if not p.name.endswith((".prior.json", ".order.json")))
     else:
         inputs = find_inputs(dataset_dir)
     print(f"found {len(inputs)} input(s) under {dataset_dir}")

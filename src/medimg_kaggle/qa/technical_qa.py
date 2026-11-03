@@ -1,88 +1,167 @@
-"""common_technical_qa: DICOM header checks against a study order, via pydicom."""
+"""common_technical_qa: DICOM header checks against a study order, via pydicom.
+
+Reads the headers (``stop_before_pixels``) of **every** readable DICOM file
+under the study path, groups them by series, and checks each instance
+against the order. Study-level checks:
+
+  - every instance's Modality / BodyPartExamined / Laterality against the order
+    (one issue per distinct mismatching value, with the instance count);
+  - missing headers in any instance (when the order asks for that field);
+  - ordered series keywords: each keyword must appear in at least one
+    SeriesDescription of the study;
+  - consistency: several StudyInstanceUIDs or several Modalities in one study
+    are reported even without an order.
+
+When no order is given, ``order_compared`` is False so callers can tell that
+no comparison against the order ran (the header summary is still returned).
+"""
 
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 
-def _find_dicom_file(study_path: Path) -> Path:
+def _str(ds: Any, *names: str) -> str | None:
+    for name in names:
+        value = getattr(ds, name, None)
+        if value not in (None, ""):
+            text = str(value).strip()
+            if text:
+                return text
+    return None
+
+
+def _iter_dicom_headers(study_path: Path, max_files: int | None = None):
     import pydicom
 
-    if not study_path.is_dir():
-        return study_path
-    for candidate in sorted(study_path.rglob("*")):
-        if not candidate.is_file():
-            continue
+    candidates = [study_path] if not study_path.is_dir() else sorted(p for p in study_path.rglob("*") if p.is_file())
+    count = 0
+    for candidate in candidates:
         try:
-            pydicom.dcmread(str(candidate), stop_before_pixels=True)
+            ds = pydicom.dcmread(str(candidate), stop_before_pixels=True)
         except Exception:
             continue
-        return candidate
-    raise FileNotFoundError(f"no readable DICOM file found under {study_path}")
+        yield candidate, ds
+        count += 1
+        if max_files is not None and count >= max_files:
+            break
 
 
-def run(study_path: Path | str, order: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Read one DICOM file's headers and compare them against ``order``.
+def _instance_record(path: Path, ds: Any) -> dict[str, Any]:
+    return {
+        "file": str(path),
+        "study_uid": _str(ds, "StudyInstanceUID"),
+        "series_uid": _str(ds, "SeriesInstanceUID"),
+        "series_number": _str(ds, "SeriesNumber"),
+        "modality": _str(ds, "Modality"),
+        "body_part": _str(ds, "BodyPartExamined"),
+        "laterality": _str(ds, "Laterality", "ImageLaterality"),
+        "series_description": _str(ds, "SeriesDescription"),
+    }
 
-    ``order`` may contain ``modality``, ``body_part``, ``laterality`` (the
-    expected values from the radiology order/worklist). Returns the read
-    header fields plus an ``issues`` list (empty if nothing looks wrong).
+
+def _check_field(
+    records: list[dict[str, Any]],
+    field: str,
+    expected: str | None,
+    label: str,
+    header_name: str,
+    compare,
+) -> list[str]:
+    if not expected:
+        return []
+    issues: list[str] = []
+    missing = sum(1 for r in records if not r[field])
+    if missing:
+        issues.append(f"DICOM header is missing {header_name} in {missing}/{len(records)} instance(s)")
+    wrong = Counter(r[field] for r in records if r[field] and not compare(expected, r[field]))
+    for value, n in sorted(wrong.items()):
+        issues.append(
+            f"{label} mismatch: order expects {expected!r}, DICOM header has {value!r} in {n}/{len(records)} instance(s)"
+        )
+    return issues
+
+
+def run(study_path: Path | str, order: dict[str, Any] | None = None, max_files: int | None = None) -> dict[str, Any]:
+    """Read all DICOM headers of a study and compare them against ``order``.
+
+    ``order`` may contain ``modality``, ``body_part``, ``laterality`` and
+    ``series_keywords`` (expected values from the radiology order/worklist).
+    ``max_files`` optionally caps how many instances are read (default: all).
     """
     try:
-        import pydicom
+        import pydicom  # noqa: F401
     except ImportError as exc:  # pragma: no cover - exercised when pydicom is absent
         raise RuntimeError("pydicom is not installed. Install with `pip install pydicom`.") from exc
 
     study_path = Path(study_path)
-    dcm_path = _find_dicom_file(study_path)
-    ds = pydicom.dcmread(str(dcm_path), stop_before_pixels=True)
+    records = [_instance_record(p, ds) for p, ds in _iter_dicom_headers(study_path, max_files)]
+    if not records:
+        raise FileNotFoundError(f"no readable DICOM file found under {study_path}")
 
-    modality = str(getattr(ds, "Modality", "") or "") or None
-    body_part = str(getattr(ds, "BodyPartExamined", "") or "") or None
-    laterality = str(getattr(ds, "Laterality", "") or getattr(ds, "ImageLaterality", "") or "") or None
-    series_description = str(getattr(ds, "SeriesDescription", "") or "") or None
+    series: dict[str, dict[str, Any]] = {}
+    for r in records:
+        key = r["series_uid"] or f"(no SeriesInstanceUID) {Path(r['file']).parent}"
+        s = series.setdefault(
+            key,
+            {
+                "series_uid": r["series_uid"],
+                "series_number": r["series_number"],
+                "series_description": r["series_description"],
+                "modality": r["modality"],
+                "body_part": r["body_part"],
+                "lateralities": set(),
+                "n_instances": 0,
+            },
+        )
+        s["n_instances"] += 1
+        if r["laterality"]:
+            s["lateralities"].add(r["laterality"])
+    series_list = [{**s, "lateralities": sorted(s["lateralities"])} for s in series.values()]
 
     order = order or {}
     issues: list[str] = []
-
-    expected_modality = order.get("modality")
-    if expected_modality:
-        if not modality:
-            issues.append("DICOM header is missing Modality")
-        elif expected_modality.upper() != modality.upper():
-            issues.append(f"modality mismatch: order expects {expected_modality!r}, DICOM header has {modality!r}")
-
-    expected_body_part = order.get("body_part")
-    if expected_body_part:
-        if not body_part:
-            issues.append("DICOM header is missing BodyPartExamined")
-        elif expected_body_part.upper() != body_part.upper():
-            issues.append(
-                f"body part mismatch: order expects {expected_body_part!r}, DICOM header has {body_part!r}"
-            )
-
-    expected_laterality = order.get("laterality")
-    if expected_laterality:
-        if not laterality:
-            issues.append("DICOM header is missing Laterality/ImageLaterality")
-        elif expected_laterality.upper()[:1] != laterality.upper()[:1]:
-            issues.append(
-                f"laterality mismatch: order expects {expected_laterality!r}, DICOM header has {laterality!r}"
-            )
+    issues += _check_field(records, "modality", order.get("modality"), "modality", "Modality",
+                           lambda e, v: e.upper() == v.upper())
+    issues += _check_field(records, "body_part", order.get("body_part"), "body part", "BodyPartExamined",
+                           lambda e, v: e.upper() == v.upper())
+    issues += _check_field(records, "laterality", order.get("laterality"), "laterality", "Laterality/ImageLaterality",
+                           lambda e, v: e.upper()[:1] == v.upper()[:1])
 
     expected_terms = order.get("series_keywords") or []
     if expected_terms:
-        desc = (series_description or "").upper()
-        missing = [t for t in expected_terms if t.upper() not in desc]
-        if missing:
-            issues.append(f"SeriesDescription {series_description!r} lacks ordered-study terms {missing}")
+        descs = [(s["series_description"] or "").upper() for s in series_list]
+        missing_terms = [t for t in expected_terms if not any(t.upper() in d for d in descs)]
+        if missing_terms:
+            shown = sorted({s["series_description"] or "" for s in series_list})
+            issues.append(f"no SeriesDescription in the study ({shown}) contains ordered-study terms {missing_terms}")
 
+    study_uids = sorted({r["study_uid"] for r in records if r["study_uid"]})
+    if len(study_uids) > 1:
+        issues.append(f"study path mixes {len(study_uids)} StudyInstanceUIDs; expected a single study")
+    modalities = sorted({r["modality"] for r in records if r["modality"]})
+    if len(modalities) > 1:
+        issues.append(f"study mixes modalities {modalities}")
+
+    first = records[0]
+    lateralities = sorted({r["laterality"] for r in records if r["laterality"]})
     return {
-        "dicom_file": str(dcm_path),
-        "modality": modality,
-        "body_part_examined": body_part,
-        "laterality": laterality,
-        "series_description": series_description,
+        # First-instance fields kept for backward compatibility.
+        "dicom_file": first["file"],
+        "modality": first["modality"],
+        "body_part_examined": first["body_part"],
+        "laterality": first["laterality"],
+        "series_description": first["series_description"],
+        # Study-wide aggregation.
+        "n_instances": len(records),
+        "n_series": len(series_list),
+        "study_uids": study_uids,
+        "modalities": modalities,
+        "body_parts": sorted({r["body_part"] for r in records if r["body_part"]}),
+        "lateralities": lateralities,
+        "series": series_list,
+        "order_compared": bool(order),
         "issues": issues,
     }
