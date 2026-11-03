@@ -35,6 +35,7 @@ from .rm_common import (
     noncommercial_opt_in,
     prepare_image,
     read_geometry,
+    require_study_uid,
     run_command,
     voxel_volume_mm3,
 )
@@ -131,7 +132,9 @@ class PicaiBaselineAdapter(Adapter):
         try:
             import numpy as np
             import SimpleITK as sitk
-            from picai_baseline.nnunet.softmax_export import save_softmax_nifti_from_softmax
+            from picai_baseline.nnunet.softmax_export import (
+                save_softmax_nifti_from_softmax,
+            )
             from picai_prep.data_utils import atomic_image_write
             from picai_prep.preprocessing import Sample
         except ImportError as exc:  # pragma: no cover - exercised via predict_fn in tests
@@ -184,7 +187,7 @@ class PicaiBaselineAdapter(Adapter):
         if not input_path.exists():
             raise FileNotFoundError(f"input not found: {input_path.name}")
         sources = find_sequences(input_path, SEQUENCE_PATTERNS, opts.get("sequences"))
-        study = check_same_study(sources, require=bool(opts.get("require_study_uid", False)))
+        study = check_same_study(sources, require=require_study_uid(opts))
         output_dir.mkdir(parents=True, exist_ok=True)
 
         with tempfile.TemporaryDirectory(prefix="rm_prostate_") as tmp:

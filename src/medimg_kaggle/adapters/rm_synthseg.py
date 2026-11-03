@@ -24,7 +24,15 @@ from pathlib import Path
 from typing import Any
 
 from .base import Adapter, RunResult
-from .rm_common import check_same_study, image_suffix, prepare_image, run_command, single_image, which
+from .rm_common import (
+    check_same_study,
+    image_suffix,
+    prepare_image,
+    require_study_uid,
+    run_command,
+    single_image,
+    which,
+)
 
 UPSTREAM = "https://github.com/BBillot/SynthSeg"
 #: formats SynthSeg reads natively (nibabel); others are converted to NIfTI.
@@ -102,7 +110,7 @@ class SynthSegAdapter(Adapter):
         output_dir.mkdir(parents=True, exist_ok=True)
 
         source = single_image(input_path, preferred=("t1", "t1w", "mprage", "flair", "t2"))
-        study = check_same_study({"image": source}, require=bool(opts.get("require_study_uid", False)))
+        study = check_same_study({"image": source}, require=require_study_uid(opts))
         seg = output_dir / OUTPUT_NAME
         with tempfile.TemporaryDirectory(prefix="synthseg_") as tmp:
             tmp_dir = Path(tmp)

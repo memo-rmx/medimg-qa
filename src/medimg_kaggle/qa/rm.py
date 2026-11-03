@@ -156,26 +156,71 @@ def run_prostate_pirads(study_path: Path | str, output_dir: Path | str | None = 
     }
 
 
+def ms_prior_comparison(current_count: int, prior_count: Any, identity: Any, prior_identity: Any) -> dict[str, Any]:
+    """Compare lesion counts only for the same patient and a different (prior) study.
+
+    ``identity`` / ``prior_identity`` are ``identity`` blocks of the common
+    contract (``{"patient_pseudo_id", "study_pseudo_id"}``, pseudonymised).
+    Returns ``{"status": "computed", ...}`` or ``{"status": "rejected", "reason"}``
+    (no change is computed when rejected; reasons never quote identifiers).
+    """
+    from ..adapters.rm_common import check_prior_identity
+
+    check = check_prior_identity(identity, prior_identity)
+    if check["status"] != "verified":
+        return {"status": "rejected", "reason": check["reason"]}
+    try:
+        prior = int(prior_count)
+    except (TypeError, ValueError):
+        return {"status": "rejected", "reason": "prior_lesion_count is not an integer"}
+    if prior < 0:
+        return {"status": "rejected", "reason": "prior_lesion_count is negative"}
+    return {
+        "status": "computed",
+        "identity": "verified",
+        "prior_lesion_count": prior,
+        "lesion_count_change": int(current_count) - prior,
+    }
+
+
 def run_ms_lesions(study_path: Path | str, output_dir: Path | str | None = None, **opts: Any) -> dict[str, Any]:
+    """LST-AI lesion count/volume/location (+ optional follow-up against a prior count).
+
+    ``prior_lesion_count`` is only used together with ``prior_identity`` and
+    ``identity`` (see ``ms_prior_comparison``).
+    """
     from ..adapters.rm_ms_lesions import LstAiAdapter
 
     prior_count = opts.pop("prior_lesion_count", None)
+    prior_identity = opts.pop("prior_identity", None)
+    identity = opts.pop("identity", None)
     opts.pop("order", None)
     out = _output_dir(output_dir, "rm_ms_lesions_")
     result = LstAiAdapter().run(Path(study_path), out, **opts)
     md = result.metadata
     issues = []
-    if prior_count is not None and md["lesion_count"] > int(prior_count):
-        issues.append({
-            "type": "lesion_count_increase",
-            "message": f"Recuento de lesiones {md['lesion_count']} > previo {prior_count}: "
-                       f"revisar posibles lesiones nuevas (requiere comparación registrada).",
-        })
+    prior_comparison = None
+    if prior_count is not None or prior_identity is not None:
+        prior_comparison = ms_prior_comparison(md["lesion_count"], prior_count, identity, prior_identity)
+        if prior_comparison["status"] == "rejected":
+            issues.append({
+                "type": "prior_comparison_rejected",
+                "message": f"Comparación con el estudio previo rechazada ({prior_comparison['reason']}): "
+                           "no se calculan lesiones nuevas ni cambio de recuento.",
+            })
+        elif prior_comparison["lesion_count_change"] > 0:
+            issues.append({
+                "type": "lesion_count_increase",
+                "message": f"Recuento de lesiones {md['lesion_count']} > previo "
+                           f"{prior_comparison['prior_lesion_count']}: revisar posibles lesiones nuevas "
+                           "(requiere comparación registrada).",
+            })
     return {
         "outputs": md["outputs"],
         "lesion_count": md["lesion_count"],
         "total_volume_ml": md["total_volume_ml"],
         "by_location": md.get("by_location"),
+        "prior_comparison": prior_comparison,
         "issues": issues,
         "review_required": True,
         "disclaimer": DISCLAIMER,

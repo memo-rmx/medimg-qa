@@ -22,6 +22,10 @@ verified before inference (``check_spatial_match`` +
 ``check_brats_preprocessing``); a mismatch raises instead of producing a
 silently wrong segmentation. Only NIfTI is read; .mha/.mhd/.nrrd/.mgz are
 converted (SimpleITK/nibabel) in a temporary directory.
+
+The nnU-Net prediction keeps its own affine: shape AND affine are checked
+against the T1c reference (``check_prediction_geometry``) and a mismatch is
+rejected; the reference affine is never stamped onto the prediction.
 """
 
 from __future__ import annotations
@@ -41,6 +45,7 @@ from .rm_common import (
     image_suffix,
     prepare_image,
     read_geometry,
+    require_study_uid,
     run_command,
     voxel_volume_mm3,
 )
@@ -193,6 +198,39 @@ def _monai_predict_fn(opts: dict[str, Any]) -> Callable[[Any], Any]:
     return predict
 
 
+def check_prediction_geometry(
+    pred_shape: tuple[int, ...],
+    pred_affine: Any,
+    ref_shape: tuple[int, ...],
+    ref_affine: Any,
+    atol_mm: float = 0.5,
+) -> None:
+    """Reject a prediction that is not on the reference (T1c) voxel grid.
+
+    Compares shape and the full 4x4 affine (spacing, orientation and origin,
+    tolerance ``atol_mm``) via ``check_spatial_match``. There is no
+    nearest-neighbour resampling here: a mismatch raises SpatialMismatchError
+    whose message carries no file paths.
+    """
+    import numpy as np
+
+    if tuple(pred_shape) != tuple(ref_shape):
+        raise SpatialMismatchError(f"prediction shape {tuple(pred_shape)} != input grid {tuple(ref_shape)}")
+    pred_affine = np.asarray(pred_affine, dtype=float)
+    ref_affine = np.asarray(ref_affine, dtype=float)
+    if pred_affine.shape != (4, 4) or not np.all(np.isfinite(pred_affine)):
+        raise SpatialMismatchError("prediction has no valid 4x4 affine")
+    try:
+        check_spatial_match(
+            {"input": (ref_affine, tuple(ref_shape)), "prediction": (pred_affine, tuple(pred_shape))},
+            atol_mm=atol_mm,
+        )
+    except SpatialMismatchError as exc:
+        raise SpatialMismatchError(f"prediction affine does not match the input grid: {exc}") from exc
+    if not np.allclose(pred_affine, ref_affine, atol=max(atol_mm, 1e-3)):
+        raise SpatialMismatchError("prediction affine does not match the input grid")
+
+
 class BrainTumorAdapter(Adapter):
     """BraTS-style glioma sub-region segmentation (MONAI SegResNet or nnU-Net v2)."""
 
@@ -223,7 +261,7 @@ class BrainTumorAdapter(Adapter):
                 "BraTS weights (see catalog entry 'nnunet')."
             )
         sources = find_sequences(input_path, SEQUENCE_PATTERNS, opts.get("sequences"))
-        study = check_same_study(sources, require=bool(opts.get("require_study_uid", False)))
+        study = check_same_study(sources, require=require_study_uid(opts))
         output_dir.mkdir(parents=True, exist_ok=True)
 
         with tempfile.TemporaryDirectory(prefix="rm_brain_tumor_") as tmp:
@@ -249,16 +287,20 @@ class BrainTumorAdapter(Adapter):
                 )
 
             if backend == "monai":
+                # MONAI predicts on the input array itself: its grid IS the reference grid.
                 labels, label_conv, extra = self._predict_monai(data, opts)
+                pred_affine, pred_header = np.asarray(ref.affine, dtype=float), ref.header
             else:
-                labels, label_conv, extra = self._predict_nnunet(seqs, tmp_dir, opts)
-            if np.asarray(labels).shape != data["t1c"].shape:
-                raise SpatialMismatchError(
-                    f"prediction shape {np.asarray(labels).shape} != input grid {data['t1c'].shape}"
-                )
+                labels, label_conv, extra, pred_affine = self._predict_nnunet(seqs, tmp_dir, opts)
+                pred_header = None
+            check_prediction_geometry(
+                np.asarray(labels).shape, pred_affine, data["t1c"].shape, ref.affine,
+                atol_mm=float(opts.get("spatial_atol_mm", 0.5)),
+            )
 
         seg_path = output_dir / OUTPUT_NAME
-        nib.save(nib.Nifti1Image(np.asarray(labels, dtype=np.uint8), ref.affine, ref.header), str(seg_path))
+        # Keep the prediction's own affine (validated above); never stamp the reference's onto it.
+        nib.save(nib.Nifti1Image(np.asarray(labels, dtype=np.uint8), pred_affine, pred_header), str(seg_path))
         metadata = {
             "backend": backend,
             **extra,
@@ -300,7 +342,7 @@ class BrainTumorAdapter(Adapter):
             cmd += ["-device", "cpu"]
         return cmd
 
-    def _predict_nnunet(self, seqs: dict[str, Path], tmp_dir: Path, opts: dict[str, Any]) -> tuple[Any, dict[str, int], dict[str, Any]]:
+    def _predict_nnunet(self, seqs: dict[str, Path], tmp_dir: Path, opts: dict[str, Any]) -> tuple[Any, dict[str, int], dict[str, Any], Any]:
         import nibabel as nib
         import numpy as np
 
@@ -322,6 +364,7 @@ class BrainTumorAdapter(Adapter):
         pred = out_dir / "case.nii.gz"
         if not pred.exists():
             raise RuntimeError("nnUNetv2_predict did not write its segmentation")
-        labels = np.asarray(nib.load(str(pred)).get_fdata()).round().astype(np.uint8)
+        pred_img = nib.load(str(pred))
+        labels = np.asarray(pred_img.get_fdata()).round().astype(np.uint8)
         label_conv = dict(opts.get("nnunet_labels") or NNUNET_LABELS)
-        return labels, label_conv, {"nnunet_dataset": str(opts["nnunet_dataset"])}
+        return labels, label_conv, {"nnunet_dataset": str(opts["nnunet_dataset"])}, np.asarray(pred_img.affine, dtype=float)

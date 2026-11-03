@@ -9,7 +9,10 @@ Safety checks shared by the adapters:
 
 * ``check_same_study``: every sequence must come from the same DICOM study
   (``StudyInstanceUID`` read from dcm2niix/BIDS JSON sidecars when present).
-  The UID itself is never copied into results.
+  The UID itself is never copied into results. Mandatory by default: a
+  sequence without UID is rejected unless ``require_study_uid=False``.
+* ``check_prior_identity``: a prior study (follow-up comparisons) must carry
+  a pseudonymised ``identity`` block of the same patient and another study.
 * ``check_spatial_match``: same grid (shape, spacing, orientation, affine)
   for models that need voxel-aligned channels.
 * ``prepare_image``: per-backend file formats; anything else is converted to
@@ -189,12 +192,14 @@ def study_uid(path: Path) -> str | None:
     return str(uid).strip() or None
 
 
-def check_same_study(seqs: Mapping[str, Path], require: bool = False) -> dict[str, Any]:
+def check_same_study(seqs: Mapping[str, Path], require: bool = True) -> dict[str, Any]:
     """Validate that all sequences share one StudyInstanceUID.
 
     Returns ``{"status": "consistent" | "partial" | "not_available"}`` (the
     UID is deliberately not returned). Raises StudyMismatchError when UIDs
-    differ, or when ``require`` is set and any sequence lacks one.
+    differ, or (by default, ``require=True``) when any sequence lacks one.
+    The check is mandatory unless the caller disables it explicitly with
+    ``require=False`` (adapters: ``require_study_uid=False``).
     """
     uids = {name: study_uid(p) for name, p in seqs.items()}
     known = {u for u in uids.values() if u}
@@ -216,6 +221,48 @@ def check_same_study(seqs: Mapping[str, Path], require: bool = False) -> dict[st
     if not known:
         return {"status": "not_available"}
     return {"status": "partial" if missing else "consistent", "missing": missing}
+
+
+def require_study_uid(opts: Mapping[str, Any]) -> bool:
+    """Adapter option ``require_study_uid``: True unless explicitly set to False."""
+    value = opts.get("require_study_uid", True)
+    return True if value is None else bool(value)
+
+
+#: A DICOM UID in clear text (digits separated by dots, e.g. ``1.2.840.113619...``).
+_DICOM_UID_RE = re.compile(r"^\s*\d+(\.\d+)+\s*$")
+
+
+def looks_like_dicom_uid(value: Any) -> bool:
+    return isinstance(value, str) and bool(_DICOM_UID_RE.match(value))
+
+
+def check_prior_identity(current: Any, prior: Any) -> dict[str, Any]:
+    """Validate that a prior study belongs to the same patient and is a different study.
+
+    ``current`` and ``prior`` are ``identity`` blocks of the common contract
+    (``{"patient_pseudo_id": ..., "study_pseudo_id": ...}``, pseudonymised).
+    Returns ``{"status": "verified"}`` or ``{"status": "rejected", "reason": ...}``.
+    The reason never quotes the identifiers themselves. Unlike the generic
+    contract, a missing identifier is a rejection here (the prior count would
+    otherwise be unattributable).
+    """
+    keys = ("patient_pseudo_id", "study_pseudo_id")
+    for label, block in (("current", current), ("prior", prior)):
+        if not isinstance(block, Mapping):
+            return {"status": "rejected", "reason": f"missing identity block for the {label} study"}
+        for key in keys:
+            value = block.get(key)
+            if not isinstance(value, str) or not value.strip():
+                return {"status": "rejected", "reason": f"{label} identity lacks {key}"}
+            if looks_like_dicom_uid(value):
+                return {"status": "rejected",
+                        "reason": f"{label} {key} looks like a clear-text DICOM UID (not pseudonymised)"}
+    if current["patient_pseudo_id"].strip() != prior["patient_pseudo_id"].strip():
+        return {"status": "rejected", "reason": "prior study belongs to a different patient"}
+    if current["study_pseudo_id"].strip() == prior["study_pseudo_id"].strip():
+        return {"status": "rejected", "reason": "prior study is the same study as the current one"}
+    return {"status": "verified"}
 
 
 # --- formats ------------------------------------------------------------------

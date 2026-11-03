@@ -28,6 +28,7 @@ from .rm_common import (
     find_sequences,
     image_suffix,
     prepare_image,
+    require_study_uid,
     run_command,
     voxel_volume_mm3,
 )
@@ -123,7 +124,7 @@ class LstAiAdapter(Adapter):
         if not input_path.exists():
             raise FileNotFoundError(f"input not found: {input_path.name}")
         sources = find_sequences(input_path, SEQUENCE_PATTERNS, opts.get("sequences"))
-        study = check_same_study(sources, require=bool(opts.get("require_study_uid", False)))
+        study = check_same_study(sources, require=require_study_uid(opts))
         output_dir.mkdir(parents=True, exist_ok=True)
         conn = int(opts.get("connectivity", 26))
 
