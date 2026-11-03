@@ -138,6 +138,19 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
 > **Aviso:** esto es una herramienta de **apoyo para investigación y control de calidad**. **No es un dispositivo médico**, no está validado clínicamente ni aprobado por ninguna autoridad sanitaria, y **no reemplaza el criterio del radiólogo**: todo resultado debe ser revisado por un radiólogo antes de cualquier uso. Ningún estudio ni informe real sale de la clínica sin **desidentificación** previa (DICOM y texto). Respete la licencia de cada modelo (`license_flags`: `non_commercial`, `gated`, `custom` = revisar términos).
 
 - Catálogo por modalidad: `models/catalog/{tc,rm,rx,mg,eco,common}.yaml` (las 21 entradas de MedMLX + nuevas; lo no verificado figura como `unknown`).
+- Candidatos agregados el 2026-11-03, **en modo pruebas** (`default_enabled: true`, sin `gated`/`non_commercial`; la licencia queda solo como nota informativa en `license_sources`, con `license_verified` y la evidencia en `notes`). **Revisar la licencia de cada uno antes de producción.**
+
+  | id | Archivo | Uso | Licencia leída (evidencia) |
+  |---|---|---|---|
+  | `ark_plus` | rx | RX tórax, modelo fundacional | ASU, solo académica y no comercial; pesos por formulario (LICENSE del repo) |
+  | `rad_dino` | rx | RX, encoder de features | Investigación de Microsoft según el pedido; **no verificada** (huggingface.co inaccesible) |
+  | `chexzero` | rx | RX tórax zero-shot | MIT el código (LICENSE); pesos entrenados con MIMIC-CXR |
+  | `merlin` | tc | TC abdomen | MIT (LICENSE); tarjeta de HF sin verificar |
+  | `ct_fm` | tc | TC, extractor de features (requiere cabeza de tarea) | MIT el código de GitHub; Apache-2.0 de los pesos en HF sin verificar |
+  | `sybil` | tc | TC tórax de baja dosis, riesgo de cáncer de pulmón | MIT (LICENSE.txt) |
+  | `nndetection` | tc | TC y RM, detección 3D | Apache-2.0 principal + otras por archivo (LICENSES/) |
+  | `sam_med3d` | tc | TC y RM, segmentación interactiva | Apache-2.0 (LICENSE) |
+  | `echoprime` | eco | ECO, modelo fundacional | Académica de Cedars-Sinai, no comercial (LICENSE) |
 - Registro de módulos: `models/modules.yaml` (prioridad P1: TC, RX tórax, QA técnico y de informes; P2: RM, MG y resto de RX; P3: ECO).
 - Implementados: `tc_organ_volumes` (TotalSegmentator + volúmenes), `rx_chest` (TorchXRayVision), `common_technical_qa` (cabeceras DICOM vs orden: modalidad, región, lateralidad, descripción de serie), `common_report_qa` (reglas sobre texto desidentificado en español: lateralidad derecho/izquierdo, hallazgos críticos sin constancia de comunicación, pregunta clínica respondida; gancho LLM desactivado por defecto).
 - RM (`qa/rm.py`, `adapters/rm_*.py`): `rm_synthseg_volumetry` (SynthSeg vía `mri_synthseg` o el repo; TensorFlow, no PyTorch), `rm_brain_tumor` (bundle MONAI `brats_mri_segmentation`; nnU-Net v2 solo con modelo propio), `rm_prostate_pirads` (PI-CAI; pesos **no comerciales**: exige `accept_noncommercial=True` o `MEDIMG_ACCEPT_NONCOMMERCIAL=1`; da probabilidad csPCa, no categoría PI-RADS), `rm_ms_lesions` (LST-AI: recuento, volumen y localización). Los estudios multisecuencia son una carpeta por caso con una imagen por secuencia directamente dentro (nombres con `t1c`/`t1`/`t2`/`flair`, `t2w`/`adc`/`hbv`; las subcarpetas son otros casos y nunca se mezclan). Se valida que todas las secuencias sean del mismo estudio (`StudyInstanceUID` del sidecar JSON de dcm2niix; `require_study_uid=True` lo exige) y, para BraTS, que compartan la misma malla (forma, spacing, orientación, origen) y el preprocesado BraTS (1 mm isotrópico, sin cráneo). `.mha/.mhd/.nrrd` se convierten a NIfTI con SimpleITK si el backend no los lee. Los resultados no incluyen rutas, UIDs ni archivos intermedios. Instalar con `pip install -e ".[rm]"`.
@@ -172,3 +185,57 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
 | `eco_technical_qa` | eco | P3 | stub | — |
 | `eco_thyroid_tirads` | eco | P3 | stub | thyroid_tirads_model |
 | `eco_echo_ef` | eco | P3 | stub | echonet_dynamic |
+
+## Dictado radiológico en español (ElevenLabs Scribe)
+
+Módulo `medimg_qa.dictation` (`src/medimg_qa/dictation/`): convierte un audio
+de dictado en un **borrador** de informe estructurado en JSON.
+
+> **Aviso:** la salida es siempre un borrador (`"draft": true`) que **requiere
+> validación y firma del radiólogo**. No es un dispositivo médico. El audio se
+> envía a ElevenLabs, un servicio externo: no dictes nombres, documentos,
+> fechas de nacimiento ni otros datos identificables del paciente.
+
+Flujo:
+
+1. `asr.py` — cliente de `POST https://api.elevenlabs.io/v1/speech-to-text`
+   (solo biblioteca estándar). La API key se lee de `ELEVENLABS_API_KEY`
+   (nunca la guardes en el repo). Envía `language_code=es`, el modelo
+   (`scribe_v2` por defecto; si la API lo rechaza con HTTP 400/404/422 se
+   reintenta con `scribe_v1`) y `keyterms` desde
+   `src/medimg_qa/dictation/keyterms_es.yaml` (editable; se valida al cargar:
+   máx. 100 términos de hasta 50 caracteres y 5 palabras). Por precaución,
+   `keyterms` solo se envía a `scribe_v2` (`KEYTERM_MODELS` en `asr.py`).
+2. `commands.py` — reglas determinísticas: `punto` → `.`, `coma` → `,`,
+   `dos puntos` → `:`, `punto y coma` → `;`, `punto y aparte` → `.` + párrafo,
+   `nuevo párrafo` → párrafo, `nueva línea`, `abrir/cerrar paréntesis`.
+   Números dictados → dígitos con coma decimal (`cuatro coma dos` → `4,2`,
+   `cero coma cero cinco` → `0,05`, `treinta y dos` → `32`). `un`/`una`/`uno`
+   aislados no se convierten (`un nódulo` queda igual). Si el ASR ya puso
+   puntuación junto a un comando, no se duplica.
+3. `structurer.py` — secciones `indicacion`, `tecnica`, `hallazgos`,
+   `impresion`, `recomendacion`, usando como anclas los encabezados
+   *Indicación, Técnica, Hallazgos, Impresión, Recomendación* (con o sin
+   tilde, singular o plural) seguidos de `:` o al inicio de línea/oración. El
+   texto antes del primer encabezado queda en `sin_seccion`.
+4. `schema.py` — `ReportDraft` (dataclass) con las secciones, `texto`,
+   `transcripcion`, `modelo_asr`, `draft: true`,
+   `requiere_firma_radiologo: true`, `aviso` y `advertencias` (p. ej.
+   hallazgos o impresión vacíos).
+
+Uso:
+
+```sh
+export ELEVENLABS_API_KEY=...   # en tu entorno, no en el repo
+python -m medimg_qa.dictation audio.mp3 --out informe.json
+# opciones: --model scribe_v2 --fallback-model scribe_v1 --language es --keyterms mis_terminos.yaml
+# sin API (re-estructurar una transcripción ya hecha):
+python -m medimg_qa.dictation audio.mp3 --transcript transcripcion.txt --out informe.json
+```
+
+Ejemplo de dictado: «hallazgos dos puntos nódulo de cuatro coma dos
+centímetros punto y aparte impresión dos puntos …» →
+`"hallazgos": "Nódulo de 4,2 centímetros."`.
+
+Pruebas: `tests/test_dictation.py` simula la API (sin red) y usa un dictado
+**inventado** de radiografía de tórax en `tests/fixtures/dictation/`.
