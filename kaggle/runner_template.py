@@ -60,7 +60,7 @@ def input_modality(path: Path) -> str | None:
         import pydicom
     except ImportError:
         return None
-    f = next(iter(sorted(path.glob("*.dcm"))), None) if path.is_dir() else path
+    f = next(iter(sorted(p for p in path.iterdir() if p.is_file() and p.suffix.lower() == ".dcm")), None) if path.is_dir() else path
     if f is None or f.suffix.lower() != ".dcm":
         return None
     try:
@@ -91,7 +91,10 @@ def main() -> int:
     else:
         adapter = get_adapter(MODEL_ID)
 
-    inputs = find_inputs(dataset_dir)
+    if MODULE_ID == "common_report_qa":
+        inputs = sorted(p for p in dataset_dir.rglob("*.txt") if not p.name.endswith(".order.txt"))
+    else:
+        inputs = find_inputs(dataset_dir)
     print(f"found {len(inputs)} input(s) under {dataset_dir}")
 
     manifest = {"model_id": MODEL_ID, "module_id": MODULE_ID or None, "dataset": DATASET_SLUG, "runs": []}
@@ -108,7 +111,11 @@ def main() -> int:
                     entry["reason"] = f"modality domain {dom} != module domain {module_domain}"
                     manifest["runs"].append(entry)
                     continue
-                entry["metadata"] = run_module(MODULE_ID, input_path, output_dir=case_output_dir)
+                # Optional order sidecar: <input>.order.json (modality, body_part, laterality, ...)
+                sidecar = input_path.parent / (input_path.name.split(".")[0] + ".order.json")
+                order = json.loads(sidecar.read_text()) if sidecar.exists() else None
+                entry["order_provided"] = order is not None
+                entry["metadata"] = run_module(MODULE_ID, input_path, output_dir=case_output_dir, order=order)
                 entry["status"] = "ok"
             else:
                 result = adapter.run(input_path, case_output_dir)

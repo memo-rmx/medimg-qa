@@ -77,8 +77,14 @@ def run(
             )
 
     for keyword in CRITICAL_KEYWORDS:
-        if re.search(rf"\b{re.escape(keyword)}\b", text_norm):
-            if not any(phrase in text_norm for phrase in NOTIFICATION_PHRASES):
+        neg = r"(?:sin|no se (?:observa|observan|evidencia|evidencian|identifica|identifican)|no hay|descarta(?:da|do)?|ausencia de|negativo para)"
+        present = [m for m in re.finditer(rf"\b{re.escape(keyword)}\b", text_norm)
+                   if not re.search(rf"\b{neg}\b[^.;]{{0,40}}$", text_norm[: m.start()])]
+        if present:
+            notified = any(
+                re.search(rf"(?<!no )\b{re.escape(phrase)}\b", text_norm) for phrase in NOTIFICATION_PHRASES
+            )
+            if not notified:
                 issues.append(
                     f"critical finding keyword '{keyword}' found without a documented notification phrase"
                 )

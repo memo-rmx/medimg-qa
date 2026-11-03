@@ -94,3 +94,8 @@ def test_rx_chest_with_mocked_xrv(tmp_path, monkeypatch):
     res = mod.RxChestAdapter().run(img, tmp_path / "out", model=Model())
     assert res.metadata["pathologies"]["Pneumothorax"] == pytest.approx(0.9)
     assert res.output_path.exists()
+
+
+def test_negations():
+    assert not report_qa.run("Sin neumotórax.")["issues"]
+    assert report_qa.run("Neumotórax derecho. No se comunicó al médico.")["issues"]

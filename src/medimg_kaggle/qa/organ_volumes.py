@@ -19,7 +19,7 @@ def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: An
     output_dir = Path(output_dir) if output_dir else Path(tempfile.mkdtemp(prefix="tc_organ_volumes_"))
 
     label_names = opts.pop("label_names", None) or {}
-    adapter_opts = {"fast": opts.pop("fast", True), "device": opts.pop("device", "cpu"), **opts}
+    adapter_opts = {"fast": opts.pop("fast", True), "device": opts.pop("device", "gpu"), **opts}
     result = TotalSegmentatorAdapter().run(study_path, output_dir, ml=True, **adapter_opts)
 
     try:
