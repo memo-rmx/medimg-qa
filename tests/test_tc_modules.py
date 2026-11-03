@@ -266,14 +266,20 @@ def test_follow_up_uses_lung_centroid_alignment():
     assert aligned["nodules"][0]["status"] == "stable"
 
 
+CUR_ID = {"patient_pseudo_id": "pt-00000000000000aa", "study_pseudo_id": "st-0000000000000002"}
+PRIOR_ID = {"patient_pseudo_id": "pt-00000000000000aa", "study_pseudo_id": "st-0000000000000001"}
+
+
 def test_tc_lung_nodules_end_to_end_with_prior(tmp_path):
     ct = _save(np.full(SHAPE, -850.0), tmp_path / "ct.nii.gz")
     lung = _box((2, 2, 2), (38, 38, 38))
     fake = FakeTotalSeg({"lung_nodules": {"lung": lung, "lung_nodules": _ball((15, 15, 15), 5)}})
     prior = {"nodules": [{"id": 1, "centroid_mm": [15, 15, 15], "mean_diameter_mm": 6.0, "volume_mm3": 113}],
-             "lung_centroid_mm": [19.5, 19.5, 19.5]}  # fmt: skip
-    out = run_module("tc_lung_nodules", ct, output_dir=tmp_path / "o", adapter=fake, prior_nodules=prior, order=None)
+             "lung_centroid_mm": [19.5, 19.5, 19.5], "identity": PRIOR_ID}  # fmt: skip
+    out = run_module("tc_lung_nodules", ct, output_dir=tmp_path / "o", adapter=fake, prior_nodules=prior,
+                     identity=CUR_ID, order=None)  # fmt: skip
     assert out["n_nodules"] == 1
+    assert out["identity"] == CUR_ID and out["follow_up_identity"]["status"] == "verified"
     assert out["nodules"][0]["size_category"] == ">8mm"
     assert out["follow_up"]["nodules"][0]["status"] == "grown"
     assert out["follow_up"]["alignment"].startswith("lung-centroid")
@@ -504,3 +510,141 @@ def test_tc_cac_gated_model_is_optional_only():
     assert "coronary_calcium" not in mod["models"]
     assert mod["optional_models"] == ["coronary_calcium"]
     assert "gated" in get_model("coronary_calcium")["license_flags"]
+
+
+# --------------------------------------------------------------------- identity gate + no paths in messages
+def _nodule_fixture(tmp_path):
+    ct = _save(np.full(SHAPE, -850.0), tmp_path / "ct.nii.gz")
+    fake = FakeTotalSeg({"lung_nodules": {"lung": _box((2, 2, 2), (38, 38, 38)), "lung_nodules": _ball((15, 15, 15), 5)}})
+    prior = {"nodules": [{"id": 1, "centroid_mm": [15, 15, 15], "mean_diameter_mm": 6.0, "volume_mm3": 113}],
+             "lung_centroid_mm": [19.5, 19.5, 19.5]}  # fmt: skip
+    return ct, fake, prior
+
+
+@pytest.mark.parametrize(
+    "cur,pri,why",
+    [
+        (None, PRIOR_ID, "current: identity block missing"),
+        (CUR_ID, None, "prior: identity block missing"),
+        ({"study_pseudo_id": "st-0000000000000002"}, PRIOR_ID, "patient_pseudo_id missing"),
+        (CUR_ID, {"patient_pseudo_id": "pt-00000000000000aa"}, "study_pseudo_id missing"),
+        (CUR_ID, {**PRIOR_ID, "patient_pseudo_id": "pt-00000000000000bb"}, "different patients"),
+        (CUR_ID, {**PRIOR_ID, "study_pseudo_id": CUR_ID["study_pseudo_id"]}, "same study"),
+        ({**CUR_ID, "study_pseudo_id": "1.2.840.113619.2.55.3"}, PRIOR_ID, "raw DICOM UID"),
+        (CUR_ID, {**PRIOR_ID, "patient_pseudo_id": "12345.678"}, "raw DICOM UID"),
+    ],
+)
+def test_lung_nodule_growth_rejected_without_valid_identity(tmp_path, cur, pri, why):
+    ct, fake, prior = _nodule_fixture(tmp_path)
+    if pri is not None:
+        prior["identity"] = pri
+    out = lung_nodules.run(ct, tmp_path / "o", adapter=fake, prior_nodules=prior, identity=cur, interval_days=180)
+    fu = out["follow_up"]
+    assert fu["status"] == "rejected" and why in fu["reason"]
+    assert "nodules" not in fu and "volume_doubling_time_days" not in json.dumps(out)
+    # the reason never echoes the identifiers themselves
+    for ident in (cur or {}, pri or {}):
+        for v in ident.values():
+            assert v not in fu["reason"]
+    # an invalid current identity is never exported
+    if cur is not CUR_ID:
+        assert "identity" not in out
+
+
+def test_lung_nodule_growth_computed_with_valid_identity(tmp_path):
+    ct, fake, prior = _nodule_fixture(tmp_path)
+    out = lung_nodules.run(ct, tmp_path / "o", adapter=fake, prior_nodules=prior, prior_identity=PRIOR_ID,
+                           identity=CUR_ID, interval_days=180)  # fmt: skip
+    fu = out["follow_up"]
+    assert fu["status"] == "ok" and fu["nodules"][0]["status"] == "grown"
+    assert fu["nodules"][0]["volume_doubling_time_days"] > 0
+    assert out["follow_up_identity"]["current_study_pseudo_id"] == CUR_ID["study_pseudo_id"]
+
+
+def test_lung_nodule_prior_path_not_run_when_identity_invalid(tmp_path):
+    ct, fake, _ = _nodule_fixture(tmp_path)
+    out = lung_nodules.run(ct, tmp_path / "o", adapter=fake, prior_path=ct, identity=CUR_ID, prior_identity=CUR_ID)
+    assert out["follow_up"]["status"] == "rejected"
+    assert len(fake.calls) == 1  # the prior study was never segmented
+
+
+def test_pseudonymize_format_and_env_key(monkeypatch):
+    monkeypatch.setenv(_ct.PSEUDO_KEY_ENV, "synthetic-test-key")
+    a = _ct.pseudonymize("1.2.3.4", "st")
+    assert a == _ct.pseudonymize("1.2.3.4", "st") and len(a) == 3 + 16 and a.startswith("st-")
+    assert _ct.pseudonymize("SYNTH-1", "pt").startswith("pt-") and not _ct.looks_like_raw_uid(a)
+    monkeypatch.setenv(_ct.PSEUDO_KEY_ENV, "other-key")
+    assert _ct.pseudonymize("1.2.3.4", "st") != a
+    assert _ct.pseudonymize(None, "pt") is None
+
+
+SECRET_NAME = "SYNTHPATIENT_1.2.840.99999"
+
+
+def _assert_no_path(text, path):
+    assert str(path) not in text and SECRET_NAME not in text and str(path.parent) not in text
+
+
+def test_ct_errors_never_contain_paths(tmp_path):
+    d = tmp_path / SECRET_NAME
+    d.mkdir()
+    missing = d / f"{SECRET_NAME}.nii.gz"
+    with pytest.raises(FileNotFoundError) as e:
+        _ct.prepare_ct(missing, tmp_path / "w")
+    _assert_no_path(str(e.value), missing)
+    odd = d / f"{SECRET_NAME}.txt"
+    odd.write_text("x")
+    with pytest.raises(ValueError) as e:
+        _ct.prepare_ct(odd, tmp_path / "w")
+    _assert_no_path(str(e.value), odd)
+
+    ct = _save(np.zeros((10, 10, 10)), d / "ct.nii.gz")
+    vol = _ct.load_ct(ct)
+    with pytest.raises(_ct.MissingMaskError) as e:
+        _ct.load_mask(missing, vol)
+    _assert_no_path(str(e.value), missing)
+    with pytest.raises(_ct.MissingMaskError) as e:
+        _ct.require_mask({"lung": missing}, "lung", vol)
+    _assert_no_path(str(e.value), missing)
+    bad = d / f"{SECRET_NAME}_mask.nii.gz"
+    nib.save(nib.Nifti1Image(np.zeros((10, 10, 10), np.uint8), np.diag([2.0, 1, 1, 1])), str(bad))
+    for call in (lambda: _ct.load_mask(bad, vol), lambda: _ct.require_mask({"lung": bad}, "lung", vol)):
+        with pytest.raises(_ct.MaskGeometryError) as e:
+            call()
+        _assert_no_path(str(e.value), bad)
+
+
+def test_module_reasons_never_contain_paths(tmp_path):
+    d = tmp_path / SECRET_NAME
+    ct = _chest_phantom()[0]
+    path = _save(ct, d / f"{SECRET_NAME}.nii.gz")
+    shifted = np.eye(4)
+    shifted[0, 3] = 3.0
+    outs = [
+        lung_nodules.run(path, d / "n", adapter=FakeTotalSeg({}, drop={"lung_nodules"})),
+        lung_nodules.run(path, d / "n2", adapter=FakeTotalSeg({}, mask_affine=shifted)),
+        critical.run(path, d / "c", adapter=FakeTotalSeg({}, drop={"brain"})),
+        cac.run(path, d / "k", adapter=FakeTotalSeg({"total": {"heart": _ball((20, 20, 20), 8)}}, drop={"aorta"})),
+        bmd.run(path, d / "b", adapter=FakeTotalSeg({}, drop={"vertebrae_L1"})),
+        bmd.run(path, d / "b2", adapter=FakeTotalSeg({}, mask_affine=shifted)),
+    ]
+    for out in outs:
+        dump = json.dumps({k: v for k, v in out.items() if k != "output_path"})
+        assert "not_assessable" in dump or "mask_" in dump
+        _assert_no_path(dump, path)
+
+
+def test_monai_adapter_errors_never_contain_paths(tmp_path):
+    d = tmp_path / SECRET_NAME
+    d.mkdir()
+    missing = d / f"{SECRET_NAME}.nii.gz"
+    with pytest.raises(FileNotFoundError) as e:
+        MonaiLungNoduleAdapter(runner=lambda *a, **k: None).run(missing, tmp_path / "o")
+    _assert_no_path(str(e.value), missing)
+    ct = _save(np.zeros((4, 4, 4)), missing)
+    bundle = tmp_path / "bundles" / "lung_nodule_ct_detection" / "configs"
+    bundle.mkdir(parents=True)
+    (bundle / "inference.json").write_text("{}")
+    with pytest.raises(RuntimeError) as e:  # runner writes nothing
+        MonaiLungNoduleAdapter(runner=lambda *a, **k: None).run(ct, d / "out", bundle_dir=tmp_path / "bundles")
+    _assert_no_path(str(e.value), ct)

@@ -7,6 +7,13 @@
   (axis 2 = inferior->superior, i.e. axial slices along the last axis).
 - ``segment``: runs one TotalSegmentator task (per-structure files, ml=False)
   and returns ``{structure_name: mask_path}``.
+- ``pseudonymize`` / ``check_identity``: local copy of the common identity
+  contract (docs/contrato_comun.md, PR #2), stricter for follow-up: a prior
+  is only compared when both sides carry pseudonymized patient and study ids,
+  the patient matches and the studies differ.
+
+Exception messages and ``reason`` fields never include file paths or file
+names (they may encode patient identifiers).
 
 Heavy dependencies (numpy, nibabel, scipy, TotalSegmentator) are imported
 lazily so the package stays importable without them.
@@ -14,6 +21,11 @@ lazily so the package stays importable without them.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import os
+import re
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -110,7 +122,7 @@ def prepare_ct(study_path: Path | str, work_dir: Path | str) -> Path:
     """Return a NIfTI path for ``study_path`` (converting a DICOM directory if needed)."""
     study_path = Path(study_path)
     if not study_path.exists():
-        raise FileNotFoundError(f"input not found: {study_path}")
+        raise FileNotFoundError("CT input not found")
     if study_path.is_file() and study_path.name.endswith(NIFTI_SUFFIXES):
         return study_path
     if study_path.is_dir():
@@ -125,7 +137,7 @@ def prepare_ct(study_path: Path | str, work_dir: Path | str) -> Path:
         out.parent.mkdir(parents=True, exist_ok=True)
         dicom2nifti.dicom_series_to_nifti(str(study_path), str(out), reorient_nifti=False)
         return out
-    raise ValueError(f"unsupported CT input (expected NIfTI file or DICOM directory): {study_path}")
+    raise ValueError("unsupported CT input (expected NIfTI file or DICOM directory)")
 
 
 def _canonical(img) -> Volume:
@@ -168,7 +180,7 @@ def load_mask(path: Path | str | None, like: Volume, *, resample: bool = False) 
     An existing all-zero file is a valid *empty* segmentation.
     """
     if path is None or not Path(path).exists():
-        raise MissingMaskError(f"segmentation output missing: {path}")
+        raise MissingMaskError("segmentation output missing")
     nib = _nib()
     img = nib.load(str(path))
     ref = like.source
@@ -177,7 +189,7 @@ def load_mask(path: Path | str | None, like: Volume, *, resample: bool = False) 
     issues = geometry_mismatches(img, ref)
     if issues:
         if not resample:
-            raise MaskGeometryError(f"mask {path} is not on the CT grid: {'; '.join(issues)}")
+            raise MaskGeometryError(f"mask is not on the CT grid: {'; '.join(issues)}")
         from nibabel.processing import resample_from_to
 
         img = resample_from_to(img, ref, order=0)
@@ -185,11 +197,17 @@ def load_mask(path: Path | str | None, like: Volume, *, resample: bool = False) 
 
 
 def require_mask(masks: dict[str, Path], name: str, like: Volume, *, resample: bool = False) -> Any:
-    """``load_mask`` for a structure expected in a ``segment()`` result."""
+    """``load_mask`` for a structure expected in a ``segment()`` result.
+
+    Error messages name the structure, never the file path.
+    """
     path = masks.get(name)
-    if path is None:
+    if path is None or not Path(path).exists():
         raise MissingMaskError(f"segmentation output missing for structure {name!r}")
-    return load_mask(path, like, resample=resample)
+    try:
+        return load_mask(path, like, resample=resample)
+    except MaskGeometryError as exc:
+        raise MaskGeometryError(f"structure {name!r}: {exc}") from None
 
 
 def union(masks: Iterable[Any], like: Volume) -> Any:
@@ -261,3 +279,70 @@ def components(mask: Any, vol: Volume, min_volume_mm3: float = 0.0) -> list[dict
         com = ndi.center_of_mass(comp)
         out.append({"mask": comp, "volume_mm3": vol_mm3, "centroid_ijk": com, "centroid_mm": vol.world(com)})
     return out
+
+
+# --------------------------------------------------------------------------
+# Identity (local helper, same format as the common contract qa/contract.py)
+# --------------------------------------------------------------------------
+IDENTITY_KEYS = ("patient_pseudo_id", "study_pseudo_id")
+PSEUDO_KEY_ENV = "MEDIMG_PSEUDO_KEY"
+_RAW_UID_RE = re.compile(r"^\d+(\.\d+)+$")
+_EPHEMERAL_KEY = secrets.token_bytes(32)
+
+
+class IdentityError(ValueError):
+    """Two studies cannot be compared under the identity contract (message carries no ids)."""
+
+
+def pseudonymize(value: Any, prefix: str = "id", length: int = 16) -> str | None:
+    """Keyed HMAC-SHA256 pseudonym ``<prefix>-<hex>`` (key from ``MEDIMG_PSEUDO_KEY``).
+
+    Without the env key an ephemeral per-process key is used (consistent in
+    one run, unlinkable across runs). Use ``pt`` for patients, ``st`` for studies.
+    """
+    if value is None or str(value).strip() == "":
+        return None
+    env = os.environ.get(PSEUDO_KEY_ENV)
+    key = env.encode() if env else _EPHEMERAL_KEY
+    digest = hmac.new(key, f"{prefix}:{str(value).strip()}".encode(), hashlib.sha256).hexdigest()
+    return f"{prefix}-{digest[:length]}"
+
+
+def looks_like_raw_uid(value: Any) -> bool:
+    """True for values shaped like a DICOM UID (digits and dots), i.e. not pseudonymized."""
+    return bool(_RAW_UID_RE.match(str(value).strip()))
+
+
+def extract_identity(study: Any, side: str) -> dict[str, str]:
+    """Validated ``identity`` block of ``study`` (a result dict or the block itself).
+
+    Raises ``IdentityError`` if it is missing, incomplete or holds raw DICOM UIDs.
+    """
+    block = study.get("identity", study) if isinstance(study, dict) else None
+    if not isinstance(block, dict):
+        raise IdentityError(f"{side}: identity block missing")
+    out = {}
+    for key in IDENTITY_KEYS:
+        value = block.get(key)
+        if value is None or str(value).strip() == "":
+            raise IdentityError(f"{side}: identity.{key} missing")
+        value = str(value).strip()
+        if looks_like_raw_uid(value):
+            raise IdentityError(f"{side}: identity.{key} looks like a raw DICOM UID; pseudonymize it first")
+        out[key] = value
+    return out
+
+
+def check_identity(current: Any, prior: Any) -> dict[str, str]:
+    """Require same patient and a different study before any follow-up comparison."""
+    cur, pri = extract_identity(current, "current"), extract_identity(prior, "prior")
+    if cur["patient_pseudo_id"] != pri["patient_pseudo_id"]:
+        raise IdentityError("current and prior belong to different patients")
+    if cur["study_pseudo_id"] == pri["study_pseudo_id"]:
+        raise IdentityError("current and prior are the same study")
+    return {
+        "status": "verified",
+        "patient_pseudo_id": cur["patient_pseudo_id"],
+        "current_study_pseudo_id": cur["study_pseudo_id"],
+        "prior_study_pseudo_id": pri["study_pseudo_id"],
+    }

@@ -30,7 +30,7 @@ modules:
     priority: P1
     status: implemented
     models: [totalsegmentator, lung-nodule]
-    description: Lung nodule detection on chest CT (TotalSegmentator lung_nodules by default, optional MONAI RetinaNet bundle) with size/VDT follow-up vs a prior study.
+    description: Lung nodule detection on chest CT (TotalSegmentator lung_nodules by default, optional MONAI RetinaNet bundle) with size/VDT follow-up vs a prior study (only for the same patient_pseudo_id and a different study_pseudo_id; otherwise follow_up is rejected).
 
   - id: tc_critical
     modality: tc

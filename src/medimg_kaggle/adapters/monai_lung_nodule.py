@@ -41,7 +41,7 @@ class MonaiLungNoduleAdapter(Adapter):
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         if not input_path.exists():
-            raise FileNotFoundError(f"input not found: {input_path}")
+            raise FileNotFoundError("CT input not found")
 
         bundle_parent = Path(opts.get("bundle_dir") or output_dir / "bundles")
         bundle_root = bundle_parent / BUNDLE_NAME
@@ -70,7 +70,7 @@ class MonaiLungNoduleAdapter(Adapter):
 
         out = output_dir / result_name
         if not out.exists():
-            raise RuntimeError(f"MONAI bundle did not write {out}")
+            raise RuntimeError("MONAI bundle did not write its detections output")
         return RunResult(
             output_path=out,
             metadata={"bundle": BUNDLE_NAME, "device": device, "box_mode": "cccwhd_world_ras_mm", "upstream": UPSTREAM},

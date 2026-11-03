@@ -15,6 +15,12 @@ expressing both in coordinates relative to the lung centroid (a cheap
 translation-only alignment; studies are not registered). Growth thresholds are
 configurable; defaults follow the common "≥1.5-2 mm in mean diameter is real
 growth" heuristic (Fleischner 2017 / Lung-RADS). This is decision SUPPORT only.
+
+Identity gate: growth and doubling time are only computed when the current and
+the prior study both carry an ``identity`` block with pseudonymized
+``patient_pseudo_id`` / ``study_pseudo_id`` (common contract, docs/contrato_comun.md),
+the patient matches and the studies differ. Otherwise ``follow_up`` is
+``{"status": "rejected", "reason": ...}`` (the reason never cites ids or paths).
 """
 
 from __future__ import annotations
@@ -258,7 +264,10 @@ def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: An
     Options: ``backend`` (totalseg|monai), ``device``, ``min_diameter_mm``,
     ``score_threshold`` (monai), ``prior_path`` (prior CT, re-run with the same
     backend), ``prior_nodules`` (a previous result dict/list or a .json path),
-    ``interval_days``, ``max_distance_mm``, ``growth_threshold_mm``, ``adapter``.
+    ``interval_days``, ``max_distance_mm``, ``growth_threshold_mm``, ``adapter``,
+    ``identity`` (current ``{patient_pseudo_id, study_pseudo_id}``) and
+    ``prior_identity`` (prior; defaults to the ``identity`` block of
+    ``prior_nodules``). Without a valid identity pair the follow-up is rejected.
     """
     output_dir = Path(output_dir) if output_dir else Path(tempfile.mkdtemp(prefix="tc_lung_nodules_"))
     common = dict(
@@ -276,8 +285,20 @@ def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: An
         result.update(status="not_assessable", reason=str(exc), backend=common["backend"], nodules=[], n_nodules=0)
         return _write(result, output_dir)
     result.update(status="ok", **current, n_nodules=len(current["nodules"]))
+    try:
+        result["identity"] = _ct.extract_identity(opts.get("identity"), "current")
+    except _ct.IdentityError:
+        pass  # never export an invalid/raw identity; the follow-up gate reports why
 
     prior = _load_prior(opts.get("prior_nodules"))
+    wants_prior = prior is not None or bool(opts.get("prior_path"))
+    if wants_prior:
+        prior_identity = opts.get("prior_identity") or (prior or {}).get("identity")
+        try:
+            result["follow_up_identity"] = _ct.check_identity(opts.get("identity"), prior_identity)
+        except _ct.IdentityError as exc:
+            result["follow_up"] = {"status": "rejected", "reason": f"identity check failed: {exc}"}
+            return _write(result, output_dir)
     if prior is None and opts.get("prior_path"):
         try:
             prior = detect(opts["prior_path"], output_dir / "prior", **common)
