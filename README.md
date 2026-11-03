@@ -171,3 +171,57 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
 | `eco_technical_qa` | eco | P3 | stub | — |
 | `eco_thyroid_tirads` | eco | P3 | stub | thyroid_tirads_model |
 | `eco_echo_ef` | eco | P3 | stub | echonet_dynamic |
+
+## Dictado radiológico en español (ElevenLabs Scribe)
+
+Módulo `medimg_qa.dictation` (`src/medimg_qa/dictation/`): convierte un audio
+de dictado en un **borrador** de informe estructurado en JSON.
+
+> **Aviso:** la salida es siempre un borrador (`"draft": true`) que **requiere
+> validación y firma del radiólogo**. No es un dispositivo médico. El audio se
+> envía a ElevenLabs, un servicio externo: no dictes nombres, documentos,
+> fechas de nacimiento ni otros datos identificables del paciente.
+
+Flujo:
+
+1. `asr.py` — cliente de `POST https://api.elevenlabs.io/v1/speech-to-text`
+   (solo biblioteca estándar). La API key se lee de `ELEVENLABS_API_KEY`
+   (nunca la guardes en el repo). Envía `language_code=es`, el modelo
+   (`scribe_v2` por defecto; si la API lo rechaza con HTTP 400/404/422 se
+   reintenta con `scribe_v1`) y `keyterms` desde
+   `src/medimg_qa/dictation/keyterms_es.yaml` (editable; se valida al cargar:
+   máx. 100 términos de hasta 50 caracteres y 5 palabras). Por precaución,
+   `keyterms` solo se envía a `scribe_v2` (`KEYTERM_MODELS` en `asr.py`).
+2. `commands.py` — reglas determinísticas: `punto` → `.`, `coma` → `,`,
+   `dos puntos` → `:`, `punto y coma` → `;`, `punto y aparte` → `.` + párrafo,
+   `nuevo párrafo` → párrafo, `nueva línea`, `abrir/cerrar paréntesis`.
+   Números dictados → dígitos con coma decimal (`cuatro coma dos` → `4,2`,
+   `cero coma cero cinco` → `0,05`, `treinta y dos` → `32`). `un`/`una`/`uno`
+   aislados no se convierten (`un nódulo` queda igual). Si el ASR ya puso
+   puntuación junto a un comando, no se duplica.
+3. `structurer.py` — secciones `indicacion`, `tecnica`, `hallazgos`,
+   `impresion`, `recomendacion`, usando como anclas los encabezados
+   *Indicación, Técnica, Hallazgos, Impresión, Recomendación* (con o sin
+   tilde, singular o plural) seguidos de `:` o al inicio de línea/oración. El
+   texto antes del primer encabezado queda en `sin_seccion`.
+4. `schema.py` — `ReportDraft` (dataclass) con las secciones, `texto`,
+   `transcripcion`, `modelo_asr`, `draft: true`,
+   `requiere_firma_radiologo: true`, `aviso` y `advertencias` (p. ej.
+   hallazgos o impresión vacíos).
+
+Uso:
+
+```sh
+export ELEVENLABS_API_KEY=...   # en tu entorno, no en el repo
+python -m medimg_qa.dictation audio.mp3 --out informe.json
+# opciones: --model scribe_v2 --fallback-model scribe_v1 --language es --keyterms mis_terminos.yaml
+# sin API (re-estructurar una transcripción ya hecha):
+python -m medimg_qa.dictation audio.mp3 --transcript transcripcion.txt --out informe.json
+```
+
+Ejemplo de dictado: «hallazgos dos puntos nódulo de cuatro coma dos
+centímetros punto y aparte impresión dos puntos …» →
+`"hallazgos": "Nódulo de 4,2 centímetros."`.
+
+Pruebas: `tests/test_dictation.py` simula la API (sin red) y usa un dictado
+**inventado** de radiografía de tórax en `tests/fixtures/dictation/`.
