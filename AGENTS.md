@@ -7,6 +7,7 @@ Sistema de QA radiológico y segunda opinión de apoyo al radiólogo (RX, RM, TC
 - `models/catalog/*.yaml`: catálogo de modelos y pesos por modalidad.
 - `models/modules.yaml`: módulos de QA (26; varios pendientes).
 - `src/`: runner de Kaggle, CLI `medimg-kaggle`, servidor MCP y módulos.
+- `src/medimg_qa/dictation/`: dictado radiológico en español (ElevenLabs Scribe → borrador JSON).
 - `kaggle/`: notebooks y kernels. `tests/`: pruebas. `tasks/`, `TASKS.md`: tareas por modalidad. `REVIEW.md`: revisiones.
 
 ## Cómo correr los tests
