@@ -94,14 +94,6 @@ def _run_common_report_qa(study_path: Path, **opts: Any) -> dict[str, Any]:
     )
 
 
-def _rm(name: str) -> Callable[..., dict[str, Any]]:
-    def _run(study_path: Path, **opts: Any) -> dict[str, Any]:
-        from .qa import rm
-
-        return getattr(rm, name)(study_path, **opts)
-
-    return _run
-
 
 #: Real implementations, keyed by module id. Every other id is a stub that
 #: raises NotImplementedError with a pointer to candidate models.
@@ -110,11 +102,40 @@ _IMPLEMENTATIONS: dict[str, Callable[..., dict[str, Any]]] = {
     "rx_chest": _run_rx_chest,
     "common_technical_qa": _run_common_technical_qa,
     "common_report_qa": _run_common_report_qa,
-    "rm_synthseg_volumetry": _rm("run_synthseg_volumetry"),
-    "rm_brain_tumor": _rm("run_brain_tumor"),
-    "rm_prostate_pirads": _rm("run_prostate_pirads"),
-    "rm_ms_lesions": _rm("run_ms_lesions"),
 }
+
+
+#: Registros de modalidad: cada archivo ``medimg_kaggle/qa/registry_<modalidad>.py``
+#: exporta ``IMPLEMENTATIONS`` (dict id -> callable). Se descubren solos, así que
+#: cada rama de modalidad solo añade su propio archivo y combinar ramas nunca
+#: toca líneas compartidas de este archivo (antes, dos fábricas casi idénticas
+#: añadidas en el mismo sitio se fusionaban mal y se perdía un ``return _run``).
+_BASE_IMPLEMENTATIONS = frozenset(_IMPLEMENTATIONS)
+
+
+def _modality_implementations() -> dict[str, Callable[..., dict[str, Any]]]:
+    import importlib
+    import pkgutil
+
+    from . import qa
+
+    found: dict[str, Callable[..., dict[str, Any]]] = {}
+    for info in sorted(pkgutil.iter_modules(qa.__path__), key=lambda i: i.name):
+        if not info.name.startswith("registry_"):
+            continue
+        impls = getattr(importlib.import_module(f"{qa.__name__}.{info.name}"), "IMPLEMENTATIONS", None)
+        if not isinstance(impls, dict):
+            raise ModuleError(f"qa/{info.name}.py must export an IMPLEMENTATIONS dict")
+        for module_id, impl in impls.items():
+            if module_id in _BASE_IMPLEMENTATIONS or module_id in found:
+                raise ModuleError(f"module {module_id!r} registered twice (qa/{info.name}.py)")
+            if not callable(impl):
+                raise ModuleError(f"module {module_id!r} in qa/{info.name}.py is not callable")
+            found[module_id] = impl
+    return found
+
+
+_IMPLEMENTATIONS.update(_modality_implementations())
 
 
 def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str, Any]:
