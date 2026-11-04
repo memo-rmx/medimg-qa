@@ -59,12 +59,9 @@ models:
   # rx_leg_length, rx_knee_kl, rx_ped_acetabular). Adapters:
   # src/medimg_kaggle/adapters/rx_models.py; modules: src/medimg_kaggle/qa/rx_modules.py.
   # Extra fields: license_source (URL backing license_weights), license_verified
-  # (how it was checked), default_enabled (common gate qa/license_audit,
-  # applied by the RX modules at the point of use; the RX entries below set it
-  # explicitly to false = refuses to load their weights unless
-  # the id is in enable_models / MEDIMG_ENABLE_MODELS; non_commercial/gated
-  # additionally need allow_non_commercial / allow_gated or
-  # MEDIMG_ALLOW_NON_COMMERCIAL / MEDIMG_ALLOW_GATED), license_obligations
+  # (how it was checked), default_enabled (informativo: desde 2026-11-04 las
+  # licencias solo se registran - qa/license_audit, license_notices en la
+  # salida - y nada se bloquea ni requiere opt-in), license_obligations
   # (per component: weights vs code).
   # Verification note (2026-11-03): huggingface.co and github.com were not
   # reachable from the build sandbox; license facts below come from web-search
@@ -83,7 +80,7 @@ models:
     license_source: https://huggingface.co/ianpan/bone-age
     license_verified: "NOT confirmed - web search extract only, 2026-11-03 (huggingface.co not reachable from sandbox)"
     license_flags: [custom]
-    default_enabled: false
+    default_enabled: true  # licencias solo informativas (2026-11-04)
     hf_repo: ianpan/bone-age
     # Must be filled after auditing the repo (modeling.py + config.json auto_map)
     # at a specific commit: full 40-hex commit SHA, and sha256 of EVERY .py/.json/
@@ -114,12 +111,12 @@ models:
     license_source: https://huggingface.co/ianpan/cxr-lines-and-tubes
     license_verified: "web search extract only (card snippet did not show the weights license), 2026-11-03"
     license_flags: [non_commercial, custom]
-    default_enabled: false
+    default_enabled: true  # licencias solo informativas (2026-11-04)
     approx_vram_gb: unknown
     pip_install: pip install torch pydicom
     notes: >
-      Backs rx_tubes_lines (TubesLinesAdapter). Disabled by default: needs an
-      explicit checkpoint AND allow_non_commercial=True. Checkpoint contract: input
+      Backs rx_tubes_lines (TubesLinesAdapter). Needs an explicit checkpoint;
+      weights are non-commercial (informative notice, not blocked). Checkpoint contract: input
       (1,1,512,512) float in [0,1]; output 11 logits in RANZCR label order.
 
   - id: fracture_detection_rx
@@ -138,14 +135,14 @@ models:
     license_source: https://huggingface.co/niluan1103/yolov8_fx
     license_verified: "web search extract of the HF model card and dataset listings, 2026-11-03"
     license_flags: [custom]
-    default_enabled: false
+    default_enabled: true  # licencias solo informativas (2026-11-04)
     approx_vram_gb: 2
     pip_install: pip install ultralytics pydicom
     notes: >
       Backs rx_fracture (FractureYoloAdapter). Trained on pediatric wrist trauma
-      only: do not trust it on adult or non-wrist radiographs. default_enabled is
-      false because weights must be supplied explicitly and AGPL-3.0 needs review
-      before any service deployment.
+      only: do not trust it on adult or non-wrist radiographs. Weights must be
+      supplied explicitly and AGPL-3.0 needs review before any service
+      deployment (informative, not blocked).
 
   - id: cobb_angle_rx
     medmlx_package: null
@@ -159,7 +156,7 @@ models:
     license_source: https://github.com/Ernestchenchen/CurvNet
     license_verified: "not verified (github.com unreachable from sandbox), 2026-11-03"
     license_flags: [custom]
-    default_enabled: false
+    default_enabled: true  # licencias solo informativas (2026-11-04)
     approx_vram_gb: unknown
     pip_install: pip install pydicom  # + torch for a landmark checkpoint
     notes: >
@@ -178,7 +175,7 @@ models:
     license_source: null
     license_verified: "web search found no released weights, 2026-11-03"
     license_flags: [custom]
-    default_enabled: false
+    default_enabled: true  # licencias solo informativas (2026-11-04)
     approx_vram_gb: unknown
     pip_install: pip install pydicom
     notes: >
@@ -201,7 +198,7 @@ models:
     license_source: https://github.com/stanfordnmbl/kneenet-docker
     license_verified: "not verified (github.com unreachable from sandbox), 2026-11-03"
     license_flags: [custom]
-    default_enabled: false
+    default_enabled: true  # licencias solo informativas (2026-11-04)
     approx_vram_gb: unknown
     pip_install: pip install torch pydicom
     notes: >
@@ -220,7 +217,7 @@ models:
     license_source: null
     license_verified: "web search found no released weights, 2026-11-03"
     license_flags: [custom]
-    default_enabled: false
+    default_enabled: true  # licencias solo informativas (2026-11-04)
     approx_vram_gb: unknown
     pip_install: pip install pydicom
     notes: >

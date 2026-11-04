@@ -260,7 +260,7 @@ RX_WEIGHTS = Pattern(_RX_WEIGHTS_RE)
 RX_LANDMARK_SOURCE = Pattern(r"opts|sidecar|" + _RX_WEIGHTS_RE)
 _POINT = ListOf(NUM)
 _RX_COMMON = {"module": TOKEN, "issues": ListOf(TEXT), "disclaimer": TEXT, "output_path": OUT_PATH}
-_RX_MODEL = {"weights": RX_WEIGHTS, "license_flags": ListOf(TOKEN)}
+_RX_MODEL = {"weights": RX_WEIGHTS, "license_flags": ListOf(TOKEN), "license_notices": ListOf(TEXT)}
 _RX_SPACING = {"pixel_spacing_mm": _POINT, "spacing_source": TEXT,
                "uncalibrated_spacing_mm": _POINT, "uncalibrated_spacing_source": TEXT}
 _RX_TUBES = {"probabilities": MapOf(NUM), **_RX_MODEL}
@@ -337,9 +337,10 @@ MODULE_SCHEMAS: dict[str, Spec] = {
         "models": ListOf(Obj({
             "id": TOKEN, "name": TEXT, "license_flags": ListOf(TOKEN), "license_weights": TEXT,
             "license_source": ListOf(URL), "license_verified": DATE, "status": TOKEN, "verified": BOOL,
-            "default_enabled": BOOL, "enabled_by_default": BOOL, "issues": ListOf(TEXT),
+            "default_enabled": BOOL, "enabled_by_default": BOOL, "license_notices": ListOf(TEXT), "research_only": BOOL,
+            "clinical_use_warning": TEXT, "issues": ListOf(TEXT),
         })),
-        "modules": ListOf(Obj({"id": TOKEN, "models": ListOf(TOKEN), "blocked_models": ListOf(TOKEN),
+        "modules": ListOf(Obj({"id": TOKEN, "models": ListOf(TOKEN), "blocked_models": ListOf(TOKEN), "restricted_models": ListOf(TOKEN),
                                "missing_models": ListOf(TOKEN), "enabled_by_default": BOOL})),
         "issues": ListOf(TEXT),
     }),

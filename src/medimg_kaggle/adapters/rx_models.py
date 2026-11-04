@@ -4,16 +4,14 @@ Every heavy dependency (torch, transformers, ultralytics, pydicom, PIL) is
 imported lazily, so this module imports fine in a bare environment and the
 test-suite can exercise it with mocks and synthetic arrays only.
 
-Model sources and weight licenses live in ``models/catalog/rx.yaml``. There is
-ONE license policy, the common one (``qa/license_audit.ensure_model_allowed``):
-entries with ``default_enabled: false`` need their id in ``enable_models``,
-weights flagged ``non_commercial`` / ``gated`` need ``allow_non_commercial`` /
-``allow_gated``; each option falls back to ``MEDIMG_ENABLE_MODELS`` /
-``MEDIMG_ALLOW_NON_COMMERCIAL`` / ``MEDIMG_ALLOW_GATED`` when not given. The
-RX modules declare ``license_gate: on_use`` (models/modules.yaml), so the gate
-runs here, right before catalog weights are loaded (``checkpoint=``,
-``weights=``, Hugging Face download), and not when no catalog model is used
-(``predict=``/``model=`` injected, or manual/sidecar landmarks).
+Model sources and weight licenses live in ``models/catalog/rx.yaml``. Licenses
+are INFORMATIVE ONLY (owner decision, 2026-11-04): nothing is blocked and no
+opt-in is needed. When catalog weights are actually loaded (``checkpoint=``,
+``weights=``, Hugging Face download) :func:`check_license` logs the catalog
+notices through ``qa/license_audit.ensure_model_allowed`` (which never
+raises); every result carries ``license_flags`` and ``license_notices`` as
+information. The old options ``enable_models`` / ``allow_non_commercial`` /
+``allow_gated`` (and ``enable_model`` / ``accept_license``) are ignored.
 
 Results never contain local paths: loaded weights are reported as
 ``<format>:<catalog id>:sha256-<16 hex>`` (see :func:`weights_id`).
@@ -32,14 +30,6 @@ Common options accepted by the adapters below:
     tests and for non-torch runtimes such as ONNX Runtime).
 ``device``
     ``"cpu"``/``"cuda"``; defaults to CUDA when available.
-``enable_models``
-    List of catalog ids allowed to run although they are ``default_enabled:
-    false`` (every RX P2 entry, ``custom``-licensed ones included). Default:
-    ``MEDIMG_ENABLE_MODELS`` (comma separated ids).
-``allow_non_commercial`` / ``allow_gated``
-    Additionally required for weights flagged ``non_commercial`` / ``gated``.
-    Default: ``MEDIMG_ALLOW_NON_COMMERCIAL`` / ``MEDIMG_ALLOW_GATED``
-    (``1``/``true``/``yes``/``on``).
 """
 
 from __future__ import annotations
@@ -54,32 +44,34 @@ from typing import Any, Callable, Sequence
 from ..catalog import get_model
 from .base import Adapter, RunResult
 
-from ..qa.license_audit import RESTRICTED_FLAGS, LicenseError, ensure_model_allowed
+from ..qa.license_audit import RESTRICTED_FLAGS, LicenseError, classify, ensure_model_allowed
 
-#: Backward-compatible aliases: there is no RX-specific gate any more.
+#: Kept only for backward compatibility: nothing raises them any more.
 LicenseNotAcceptedError = LicenseError
 ModelDisabledError = LicenseError
 
 # --------------------------------------------------------------------------
-# License gate: delegates to the common contract (qa/license_audit)
+# Licenses: informative record only (qa/license_audit), never blocks
 # --------------------------------------------------------------------------
 
+
 def license_flags(model_id: str) -> list[str]:
-    """Catalog license flags of ``model_id`` (informative; does not gate)."""
+    """Catalog license flags of ``model_id`` (informative)."""
     return list(get_model(model_id).get("license_flags") or [])
 
 
-def check_license(model_id: str, opts: dict[str, Any]) -> list[str]:
-    """Apply the common gate (:func:`ensure_model_allowed`) to ``model_id``; return its flags.
+def license_notices(model_id: str) -> list[str]:
+    """Catalog license notices of ``model_id`` (informative, see license_audit.classify)."""
+    return list(classify(get_model(model_id)).get("license_notices") or [])
 
-    Call it only at the point where the catalog weights are actually loaded.
-    Options absent from ``opts`` fall back to their environment variables.
+
+def check_license(model_id: str, opts: dict[str, Any] | None = None) -> list[str]:
+    """Log the license notices of ``model_id`` (never blocks) and return its flags.
+
+    Called where the catalog weights are actually loaded. ``opts`` is accepted
+    for compatibility; old opt-in options have no effect.
     """
-    enable = opts.get("enable_models")
-    if isinstance(enable, str):
-        enable = [x.strip() for x in enable.split(",") if x.strip()]
-    ensure_model_allowed(model_id, allow_non_commercial=opts.get("allow_non_commercial"),
-                         allow_gated=opts.get("allow_gated"), enable_models=enable)
+    ensure_model_allowed(model_id)  # informative: logs a warning, never raises
     return license_flags(model_id)
 
 
@@ -364,7 +356,7 @@ def build_predictor(model_id: str, opts: dict[str, Any]) -> tuple[Callable[[Any]
                 f"(or model=/predict=). Candidate upstream weights: {entry.get('weights_source', 'unknown')}. "
                 f"Check their license first: {entry.get('license_weights', 'unknown')}."
             )
-        check_license(model_id, opts)  # gate before touching the weights
+        check_license(model_id, opts)  # informative license notice (never blocks)
         model = load_torchscript(checkpoint, device)
         source = weights_id("torchscript", model_id, checkpoint)
     elif hasattr(model, "to"):
@@ -444,7 +436,8 @@ class TubesLinesAdapter(Adapter):
             raise ValueError(f"model returned {raw.size} outputs, expected {len(labels)} ({labels})")
         probs = raw if opts.get("outputs_are_probabilities") else sigmoid(raw)
         probabilities = {k: round(float(v), 4) for k, v in zip(labels, probs)}
-        payload = {"probabilities": probabilities, "weights": source, "license_flags": flags}
+        payload = {"probabilities": probabilities, "weights": source, "license_flags": flags,
+                   "license_notices": license_notices(self.model_id)}
         path = _write_json(Path(output_dir), "tubes_lines.json", payload)
         return RunResult(path, payload)
 
@@ -474,6 +467,7 @@ class KneeKLAdapter(Adapter):
             "kl_expected": round(float(np.dot(np.arange(5), probs)), 3),
             "weights": source,
             "license_flags": flags,
+            "license_notices": license_notices(self.model_id),
         }
         path = _write_json(Path(output_dir), "knee_kl.json", payload)
         return RunResult(path, payload)
@@ -574,7 +568,7 @@ class BoneAgeAdapter(Adapter):
                 f"no artifact_sha256 for {repo}@{revision}: pin the sha256 of every file of the audited snapshot "
                 "(opts artifact_sha256= or catalog artifact_sha256)"
             )
-        check_license(self.model_id, opts)  # gate before downloading/loading anything
+        check_license(self.model_id, opts)  # informative license notice (never blocks)
         try:
             from huggingface_hub import snapshot_download
             from transformers import AutoModel
@@ -623,6 +617,7 @@ class BoneAgeAdapter(Adapter):
             "sex": sex,
             "weights": source,
             "license_flags": flags,
+            "license_notices": license_notices(self.model_id),
             "note": "Model card reports MAE ~4.2 months with its crop + histogram-matching pipeline; "
             "uncropped inputs may be less accurate.",
         }
@@ -645,7 +640,7 @@ class FractureYoloAdapter(Adapter):
             return opts["model"], "in-memory model"
         weights = opts.get("weights")
         if weights or (opts.get("hf_repo") and opts.get("hf_filename")):
-            check_license(self.model_id, opts)  # gate before downloading/loading the weights
+            check_license(self.model_id, opts)  # informative license notice (never blocks)
         if not weights and opts.get("hf_repo") and opts.get("hf_filename"):
             from huggingface_hub import hf_hub_download
 
@@ -689,7 +684,8 @@ class FractureYoloAdapter(Adapter):
                     }
                 )
         detections.sort(key=lambda d: -d["confidence"])
-        payload = {"detections": detections, "conf_threshold": conf, "weights": source, "license_flags": flags}
+        payload = {"detections": detections, "conf_threshold": conf, "weights": source, "license_flags": flags,
+                   "license_notices": license_notices(self.model_id)}
         path = _write_json(Path(output_dir), "fracture_detections.json", payload)
         return RunResult(path, payload)
 
@@ -752,6 +748,7 @@ class LandmarkAdapter(Adapter):
             "image_shape": list(img.pixels.shape),
             "weights": source,
             "license_flags": flags,
+            "license_notices": license_notices(self.model_id),
         }
         path = _write_json(Path(output_dir), f"{self.model_id}_landmarks.json", payload)
         return RunResult(path, payload)

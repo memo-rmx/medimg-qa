@@ -32,11 +32,8 @@ DATASET_SLUG = os.environ.get("MEDIMG_DATASET", "REPLACE_WITH_DATASET_SLUG")
 # If set, run a QA module (models/modules.yaml) instead of a raw model adapter,
 # routing inputs by DICOM Modality and skipping mismatches.
 MODULE_ID = os.environ.get("MEDIMG_MODULE_ID", "")
-# License opt-ins (common contract). Empty = refuse non_commercial / gated /
-# default_enabled:false models. Set via generate-job --allow-* / --enable-model.
-ALLOW_NON_COMMERCIAL = os.environ.get("MEDIMG_ALLOW_NON_COMMERCIAL", "")
-ALLOW_GATED = os.environ.get("MEDIMG_ALLOW_GATED", "")
-ENABLE_MODELS = os.environ.get("MEDIMG_ENABLE_MODELS", "")
+# Licencias: solo registro informativo (decisión del responsable, 2026-11-04).
+# Ningún modelo se bloquea; el manifest lleva license_notices del catálogo.
 # ---------------------------------------------------
 
 # Upstream inference deps installed at kernel start (needs enable_internet).
@@ -90,56 +87,30 @@ def input_modality(path: Path) -> str | None:
         return None
 
 
-def _truthy(value: str) -> bool:
-    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+def license_notices() -> dict[str, list[str]]:
+    """Avisos de licencia del catálogo para el módulo/modelo configurado (informativo, nunca bloquea)."""
+    from medimg_kaggle.qa.license_audit import ensure_model_allowed, ensure_module_allowed
 
-
-def license_gate() -> str | None:
-    """Apply the license gate to the configured module/model. Returns the refusal text, or None."""
-    from medimg_kaggle.qa.license_audit import LicenseError, ensure_model_allowed, ensure_module_allowed
-
-    opts = {
-        "allow_non_commercial": _truthy(ALLOW_NON_COMMERCIAL),
-        "allow_gated": _truthy(ALLOW_GATED),
-        "enable_models": [m.strip() for m in ENABLE_MODELS.split(",") if m.strip()],
-    }
     try:
         if MODULE_ID:
-            from medimg_kaggle.modules import get_module, license_gate_mode
+            from medimg_kaggle.modules import get_module
 
-            module = get_module(MODULE_ID)
-            if license_gate_mode(module) == "on_use":
-                # Whether a catalog model runs depends on each case (e.g.
-                # manual/sidecar inputs need none), so the module applies the
-                # same gate per case at the point of use; a refused case is
-                # recorded as status "blocked_by_license".
-                return None
-            ensure_module_allowed(module, **opts)
+            infos = ensure_module_allowed(get_module(MODULE_ID))
         else:
-            ensure_model_allowed(MODEL_ID, **opts)
-    except LicenseError as exc:
-        return str(exc)
-    return None
+            infos = [ensure_model_allowed(MODEL_ID)]
+    except Exception:  # noqa: BLE001 - informativo: nunca hace fallar el job
+        return {}
+    return {str(i.get("id")): list(i.get("license_notices") or []) for i in infos if i.get("license_notices")}
 
 
 def main() -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    # License gate first: a blocked model must not even get its deps installed.
-    refusal = license_gate()
-    if refusal:
-        KAGGLE_OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
-        manifest = {"model_id": MODEL_ID, "module_id": MODULE_ID or None, "dataset": DATASET_SLUG,
-                    "status": "blocked_by_license", "reason": refusal, "runs": []}
-        (KAGGLE_OUTPUT_ROOT / "manifest.json").write_text(json.dumps(manifest, indent=2))
-        print(f"license gate refused this job: {refusal}", file=sys.stderr)
-        return 4  # 4 = blocked by the license gate
     reqs = PIP_REQUIREMENTS.get(MODULE_ID or MODEL_ID, [])
     if reqs and os.environ.get("MEDIMG_SKIP_PIP") != "1":
         import subprocess
         subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", *reqs])
     from medimg_kaggle.adapters import get_adapter
     from medimg_kaggle.qa import contract, export
-    from medimg_kaggle.qa.license_audit import LicenseError
 
     dataset_dir = KAGGLE_INPUT_ROOT / DATASET_SLUG
     if not dataset_dir.exists():
@@ -166,6 +137,7 @@ def main() -> int:
     print(f"found {len(inputs)} input(s) under {dataset_dir}")
 
     manifest = {"model_id": MODEL_ID, "module_id": MODULE_ID or None, "dataset": DATASET_SLUG, "runs": []}
+    manifest["license_notices"] = license_notices()  # informativo: no bloquea
     for input_path in inputs:
         rel = input_path.relative_to(dataset_dir)
         # Pseudonymized case id: neither the manifest nor the output folder
@@ -190,8 +162,6 @@ def main() -> int:
                 entry["order_provided"] = order is not None
                 result = run_module(
                     MODULE_ID, input_path, output_dir=case_output_dir, order=order,
-                    allow_non_commercial=_truthy(ALLOW_NON_COMMERCIAL), allow_gated=_truthy(ALLOW_GATED),
-                    enable_models=[m.strip() for m in ENABLE_MODELS.split(",") if m.strip()],
                 )
                 # Allowlist: only fields declared in export.MODULE_SCHEMAS survive.
                 entry["metadata"], redacted = export.export_structured(
@@ -215,8 +185,6 @@ def main() -> int:
             entry.pop("output_path", None)
             entry.pop("redacted_fields", None)
             entry.update(contract.error_fields(exc, hide))
-            if isinstance(exc, LicenseError):  # license_gate: on_use modules refuse per case
-                entry["status"] = "blocked_by_license"
             print(f"error processing {case_id}: {entry['error']}", file=sys.stderr)
         manifest["runs"].append(entry)
 
@@ -225,8 +193,6 @@ def main() -> int:
     print(f"wrote {manifest_path}")
     ok = sum(r["status"] == "ok" for r in manifest["runs"])
     considered = sum(r["status"] != "skipped" for r in manifest["runs"])
-    if considered and all(r["status"] == "blocked_by_license" for r in manifest["runs"] if r["status"] != "skipped"):
-        return 4  # every case refused by the (on_use) license gate
     if not inputs or ok == 0:
         return 2  # nothing processed: make the kernel fail visibly
     return 0 if ok == considered else 3  # 3 = partial success
