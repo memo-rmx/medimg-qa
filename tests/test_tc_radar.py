@@ -17,11 +17,12 @@ nib = pytest.importorskip("nibabel")
 from medimg_kaggle.catalog import get_model
 from medimg_kaggle.modules import get_module, license_gate_mode, run_module
 from medimg_kaggle.qa import export
-from medimg_kaggle.qa.license_audit import CLINICAL_USE_WARNING, LicenseError, audit, classify
+from medimg_kaggle.qa.license_audit import CLINICAL_USE_WARNING, audit, classify
 from medimg_kaggle.qa.tc import radar
 from medimg_kaggle.qa.tc.radar_vocab import FINDING_IDS, FINDINGS, ORGANS
 
 ROOT = Path(__file__).resolve().parents[1]
+#: Antiguas opciones de opt-in: se aceptan y se ignoran (licencias solo informativas).
 ENABLE = {"enable_models": ["radar"], "allow_non_commercial": True}
 # Nombre de carpeta/archivo que imita PHI y un UID: nunca debe aparecer en la salida.
 CASE_DIR = "SYNTH-PATIENT-77_1.2.840.113619.2.55.3.999"
@@ -73,21 +74,23 @@ def test_module_and_catalog_registration():
     mod = get_module("tc_radar_findings")
     assert mod["status"] == "implemented" and mod["models"] == ["radar"] and mod["modality"] == "tc"
     assert license_gate_mode(mod) == "on_use"
-    assert "NOT FOR CLINICAL USE" in mod["description"]
+    assert "NOT FOR CLINICAL USE" in mod["description"] and "Blocked" not in mod["description"]
     info = classify(get_model("radar"))
     assert info["license_flags"] == ["non_commercial"] and info["status"] == "restricted"
-    assert info["default_enabled"] is False and info["enabled_by_default"] is False
+    assert info["default_enabled"] is True and info["enabled_by_default"] is True
+    assert any("non_commercial" in n for n in info["license_notices"])
     assert info["research_only"] is True and info["clinical_use_warning"] == CLINICAL_USE_WARNING
     assert CLINICAL_USE_WARNING in info["issues"] and "no apto para uso clínico" in CLINICAL_USE_WARNING
     assert info["verified"] is True
 
 
-def test_license_audit_reports_radar_and_blocks_module():
+def test_license_audit_reports_radar_without_blocking_module():
     rep = audit()
     assert rep["summary"]["research_only"] >= 1
     assert any(i.startswith("radar: no apto para uso clínico") for i in rep["issues"])
     mod = next(m for m in rep["modules"] if m["id"] == "tc_radar_findings")
-    assert mod["blocked_models"] == ["radar"] and mod["enabled_by_default"] is False
+    assert mod["blocked_models"] == [] and mod["restricted_models"] == ["radar"]
+    assert mod["enabled_by_default"] is True
     _, redacted = export.export_structured(rep, export.schema_for(module_id="common_license_audit"))
     assert redacted == 0
 
@@ -97,43 +100,42 @@ def test_runner_installs_only_light_deps_before_gate():
     assert '"tc_radar_findings": ["dicom2nifti", "huggingface_hub"]' in text
 
 
-# ------------------------------------------------------------------ gate de licencia
+# ------------------------------------------------------------------ licencia: solo informativa
 @pytest.mark.parametrize("opts", [{}, {"enable_models": ["radar"]}, {"allow_non_commercial": True},
-                                  {"enable_models": ["otro"], "allow_non_commercial": True}])
-def test_blocked_by_default_and_with_partial_opt_in(tmp_path, opts):
+                                  {"enable_models": ["otro"], "allow_non_commercial": False}, ENABLE])
+def test_runs_without_opt_in_and_old_options_change_nothing(tmp_path, opts, caplog):
     calls: list = []
-    with pytest.raises(LicenseError) as exc:
-        run_module("tc_radar_findings", _ct(tmp_path), output_dir=tmp_path / "out",
-                   predict=_predict(calls=calls), **opts)
-    assert calls == []  # el gate va antes de cualquier inferencia
-    assert "no apto para uso clínico" in str(exc.value)
-    assert str(tmp_path) not in str(exc.value) and "SYNTH-PATIENT" not in str(exc.value)
+    with caplog.at_level("WARNING", logger="medimg_kaggle.qa.license_audit"):
+        res = run_module("tc_radar_findings", _ct(tmp_path), output_dir=tmp_path / "out",
+                         predict=_predict(calls=calls), **opts)
+    base = radar.run(_ct(tmp_path), output_dir=tmp_path / "base", predict=_predict())
+    assert res["status"] == "ok" and len(calls) == 1
+    assert res["findings"] == base["findings"] and res["license_notices"] == base["license_notices"]
+    assert any("non_commercial" in n for n in res["license_notices"])
+    assert any("no apto para uso clínico" in n for n in res["license_notices"])
+    assert res["research_only"] is True and res["clinical_use_warning"].startswith("No apto para uso clínico")
+    assert any("radar" in r.getMessage() and "no bloquea" in r.getMessage() for r in caplog.records)
 
 
-def test_gate_runs_before_backend_download(tmp_path):
-    class Exploding:
-        weights_id = None
+def test_backend_called_without_opt_in(tmp_path):
+    class Recording:
+        weights_id = "radar:sha256-0123456789abcdef"
+        calls = 0
 
-        def __call__(self, *a, **k):  # pragma: no cover - must never run
-            raise AssertionError("backend called despite license gate")
+        def __call__(self, nifti, work_dir):
+            Recording.calls += 1
+            return _csv(SCORES)
 
-    with pytest.raises(LicenseError):
-        radar.run(_ct(tmp_path), output_dir=tmp_path / "out", backend=Exploding())
-
-
-def test_enabled_with_kwargs(tmp_path):
-    res = run_module("tc_radar_findings", _ct(tmp_path), output_dir=tmp_path / "out", predict=_predict(), **ENABLE)
-    assert res["status"] == "ok"
+    res = radar.run(_ct(tmp_path), output_dir=tmp_path / "out", backend=Recording())
+    assert Recording.calls == 1 and res["weights"] == "radar:sha256-0123456789abcdef"
 
 
-def test_enabled_with_env_vars(tmp_path, monkeypatch):
-    monkeypatch.setenv("MEDIMG_ENABLE_MODELS", "radar")
-    monkeypatch.setenv("MEDIMG_ALLOW_NON_COMMERCIAL", "1")
-    res = run_module("tc_radar_findings", _ct(tmp_path), output_dir=tmp_path / "out", predict=_predict())
-    assert res["status"] == "ok"
-    monkeypatch.setenv("MEDIMG_ALLOW_NON_COMMERCIAL", "0")
-    with pytest.raises(LicenseError):
-        run_module("tc_radar_findings", _ct(tmp_path), output_dir=tmp_path / "out", predict=_predict())
+def test_env_vars_have_no_effect(tmp_path, monkeypatch):
+    for value in ("0", "1"):
+        monkeypatch.setenv("MEDIMG_ALLOW_NON_COMMERCIAL", value)
+        monkeypatch.setenv("MEDIMG_ENABLE_MODELS", "otro")
+        res = run_module("tc_radar_findings", _ct(tmp_path), output_dir=tmp_path / value, predict=_predict())
+        assert res["status"] == "ok" and res["license_notices"]
 
 
 # ------------------------------------------------------------------ parseo / resumen
@@ -300,12 +302,19 @@ def _load_runner(monkeypatch, tmp_path, **env):
     return r
 
 
-def test_runner_blocks_radar_cases_by_default(tmp_path, monkeypatch):
+def test_runner_does_not_block_radar_and_reports_notices(tmp_path, monkeypatch):
+    """Sin opt-in, el runner no devuelve 4 ni blocked_by_license. Fuera de Kaggle el backend
+    real se niega a descargar pesos (restricción técnica, no de licencia): el caso queda en error
+    saneado y el manifest lleva license_notices informativos."""
     _ct(tmp_path / "input" / "ds")
     r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODULE_ID="tc_radar_findings")
-    assert r.main() == 4
+    code = r.main()
+    assert code != 4
     text = (tmp_path / "out" / "manifest.json").read_text()
-    run = json.loads(text)["runs"][0]
-    assert run["status"] == "blocked_by_license" and run["error_type"] == "LicenseError"
+    manifest = json.loads(text)
+    run = manifest["runs"][0]
+    assert run["status"] != "blocked_by_license" and run.get("error_type") != "LicenseError"
+    assert run["error_type"] == "RadarError" and "Kaggle" in run["error"]
+    assert any("non_commercial" in n for n in manifest["license_notices"]["radar"])
     assert "SYNTH-PATIENT" not in text and "1.2.840" not in text and str(tmp_path) not in text
     assert not (tmp_path / "kaggle_working").exists()

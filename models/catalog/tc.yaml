@@ -43,8 +43,9 @@ models:
       and, with Apache-2.0 subtasks only by default, by tc_lung_nodules
       (lung_nodules), tc_critical (total, cerebral_bleed, trunk_cavities,
       lung_vessels), tc_cac (total heart/aorta/bones) and tc_bmd (total
-      vertebrae). The license-gated coronary_arteries task is only used by
-      tc_cac when explicitly requested with a license number.
+      vertebrae). The coronary_arteries task (upstream academic/commercial
+      license, informational here) is used by tc_cac with region="coronary";
+      upstream requires a license_number to download its weights.
       Gated subtasks also include brain_structures, face and aortic_sinuses.
       Upstream marks several open subtasks (*) as trained on small datasets /
       less robust.
@@ -293,8 +294,9 @@ models:
     notes: >
       Used by tc_cac. Default region = dilated heart minus aorta/bones from the
       open total task (a proxy that also counts valve/annular calcium). The
-      gated coronary_arteries region is used only with region="coronary",
-      allow_licensed=True and license_number=... (never by default).
+      coronary_arteries region is used with region="coronary" and
+      license_number=... (license terms informational only; the key is a
+      technical upstream requirement to download the weights).
       Agatston: HU>=130, area>=1 mm2, weights 1-4 by peak HU, scaled by
       slice_mm/3; contrast-enhanced scans are reported not_assessable.
 
@@ -336,13 +338,14 @@ models:
       - https://huggingface.co/Alibaba-DAMO-Academy/RADAR
     license_verified: "2026-11-04"
     license_flags: [non_commercial]
-    default_enabled: false
+    default_enabled: true  # licencias solo informativas (2026-11-04)
     research_only: true
     approx_vram_gb: unknown
     pip_install: "pip install -r requirements.txt (del repo upstream; transformers==4.25, timm==0.4.12, monai, SimpleITK)"
     notes: >
-      Usado por tc_radar_findings (src/medimg_kaggle/qa/tc/radar.py). Bloqueado
-      por defecto: MEDIMG_ENABLE_MODELS=radar y MEDIMG_ALLOW_NON_COMMERCIAL=1.
+      Usado por tc_radar_findings (src/medimg_kaggle/qa/tc/radar.py). Habilitado
+      por defecto: la licencia (no comercial, solo investigación) es informativa
+      y se reporta en license_notices; no se bloquea.
       En Kaggle el módulo clona upstream en el commit 0dbf0ec, instala sus
       requirements y descarga checkpoint_radar_pretrain.pth y bert-base-chinese
       en /kaggle/working; nunca en el repo ni localmente. Upstream carga el

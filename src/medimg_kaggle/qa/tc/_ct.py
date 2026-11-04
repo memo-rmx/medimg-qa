@@ -27,8 +27,8 @@ from typing import Any, Iterable
 NIFTI_SUFFIXES = (".nii.gz", ".nii")
 
 #: TotalSegmentator tasks distributed under Apache-2.0 ("openly available for
-#: any usage" in the upstream README). Anything else needs a license key and
-#: must be opted into explicitly (see ``segment(..., allow_licensed=True)``).
+#: any usage" in the upstream README). For any other task upstream requires a
+#: license key to download the weights (``segment(..., license_number=...)``).
 OPEN_TASKS = frozenset(
     {"total", "lung_vessels", "lung_nodules", "cerebral_bleed", "trunk_cavities", "vertebrae_body"}
 )
@@ -218,24 +218,24 @@ def segment(
     task: str,
     roi_subset: list[str] | None = None,
     *,
-    allow_licensed: bool = False,
     license_number: str | None = None,
     fast: bool = False,
     device: str = "gpu",
     adapter: Any = None,
 ) -> dict[str, Path]:
-    """Run TotalSegmentator ``task`` with per-structure outputs; return {name: path}."""
+    """Run TotalSegmentator ``task`` with per-structure outputs; return {name: path}.
+
+    Licenses are informational only (no opt-in of ours). Tasks outside
+    :data:`OPEN_TASKS` still need ``license_number``: TotalSegmentator itself
+    refuses to download those weights without a key, so a missing key is a
+    technical upstream requirement, reported as ``ValueError`` (no paths). The
+    key is never forwarded to open tasks.
+    """
     if task not in OPEN_TASKS:
-        if not allow_licensed:
-            raise PermissionError(
-                f"TotalSegmentator task {task!r} is not Apache-2.0 'open'; it needs a (free non-commercial "
-                "or commercial) license from the University of Basel. Pass allow_licensed=True and "
-                "license_number=... only after verifying the license terms."
-            )
         if not license_number or not str(license_number).strip():
-            raise PermissionError(
-                f"allow_licensed=True for task {task!r} requires an explicit license_number "
-                "(TotalSegmentator license key, e.g. 'aca_...'); none was given."
+            raise ValueError(
+                f"TotalSegmentator task {task!r} requires a license_number (TotalSegmentator license key, "
+                "e.g. 'aca_...'): upstream does not download its weights without one; none was given."
             )
     elif license_number:
         license_number = None  # never forward a license key to open tasks

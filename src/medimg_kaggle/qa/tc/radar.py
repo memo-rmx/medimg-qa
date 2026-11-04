@@ -7,14 +7,14 @@ bajo **CC BY-NC-SA 4.0** y, según upstream, son "for research purposes only":
 
 Reglas de este wrapper:
 
-- **Licencia**: el modelo ``radar`` del catálogo es ``non_commercial`` y
-  ``default_enabled: false``. Antes de cualquier descarga o inferencia se
-  aplica el gate común (``license_audit.ensure_model_allowed``): hacen falta
-  ``enable_models=["radar"]`` / ``MEDIMG_ENABLE_MODELS=radar`` **y**
-  ``allow_non_commercial=True`` / ``MEDIMG_ALLOW_NON_COMMERCIAL=1``. El módulo
-  usa ``license_gate: on_use`` para recibir esas opciones; el gate se aplica
-  siempre (también con un predictor inyectado), porque la salida se presenta
-  como resultado de RADAR.
+- **Licencia (solo informativa)**: el modelo ``radar`` del catálogo es
+  ``non_commercial`` (CC BY-NC-SA 4.0) y ``research_only``. Por decisión del
+  responsable (2026-11-04) las licencias no bloquean: el módulo corre sin
+  opt-in, ``license_audit.ensure_model_allowed`` solo registra un aviso en el
+  log y la salida lleva ``license_notices``. Las antiguas opciones
+  ``enable_models``/``allow_non_commercial``/``allow_gated`` se aceptan y se
+  ignoran. ``clinical_use_warning`` ("No apto para uso clínico") y
+  ``research_only`` se mantienen como información.
 - **Pesos solo en Kaggle**: el backend real se niega a ejecutarse fuera de un
   kernel de Kaggle; clona el código upstream (commit fijado), instala sus
   dependencias y descarga los pesos de Hugging Face en ``/kaggle/working``. Nada
@@ -79,12 +79,8 @@ def in_kaggle() -> bool:
     return bool(os.environ.get("KAGGLE_KERNEL_RUN_TYPE")) or KAGGLE_WORK.is_dir()
 
 
-def _license_opts(opts: dict[str, Any]) -> dict[str, Any]:
-    keys = ("allow_non_commercial", "allow_gated", "enable_models")
-    out = {k: opts.pop(k) for k in keys if k in opts}
-    if isinstance(out.get("enable_models"), str):
-        out["enable_models"] = [m.strip() for m in out["enable_models"].split(",") if m.strip()]
-    return out
+#: Opciones de opt-in de licencia antiguas: se aceptan y se ignoran.
+_LEGACY_LICENSE_OPTS = ("allow_non_commercial", "allow_gated", "enable_models")
 
 
 # ------------------------------------------------------------------ parseo del CSV upstream
@@ -245,14 +241,17 @@ def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: An
 
     Opciones: ``threshold`` (0.5), ``predict`` (callable ``(nifti, work_dir) ->
     csv_text``, para pruebas), ``backend`` (instancia tipo
-    :class:`KaggleRadarBackend`), ``hf_repo``/``hf_revision`` y las opciones de
-    licencia ``enable_models``/``allow_non_commercial``/``allow_gated``.
+    :class:`KaggleRadarBackend`) y ``hf_repo``/``hf_revision``. Las opciones de
+    licencia antiguas (``enable_models``/``allow_non_commercial``/``allow_gated``)
+    se ignoran: la licencia solo se registra (``license_notices``), nunca bloquea.
     """
     from ..license_audit import ensure_model_allowed
 
-    license_opts = _license_opts(opts)
-    # Gate de licencia ANTES de tocar el modelo (descarga, carga o inferencia).
-    ensure_model_allowed(MODEL_ID, **license_opts)
+    for key in _LEGACY_LICENSE_OPTS:
+        opts.pop(key, None)
+    # Registro informativo de la licencia (aviso en el log); nunca lanza.
+    license_info = ensure_model_allowed(MODEL_ID)
+    license_notices = [str(n) for n in license_info.get("license_notices") or []]
 
     output_dir = Path(output_dir) if output_dir else Path(tempfile.mkdtemp(prefix="tc_radar_"))
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -281,6 +280,7 @@ def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: An
         "upstream": UPSTREAM_REPO,
         "upstream_commit": UPSTREAM_COMMIT,
         "license": LICENSE,
+        "license_notices": license_notices,
         "research_only": True,
         "clinical_use_warning": CLINICAL_WARNING,
         "caveats": [CONTRAST_CAVEAT, "Puntuaciones sin calibrar: 'flagged' = score >= threshold."],

@@ -1,35 +1,34 @@
-"""common_license_audit: weight-license verification across the whole model catalog.
+"""common_license_audit: registro INFORMATIVO de licencias de pesos de todo el catálogo.
 
-Reads every entry in ``models/catalog/*.yaml`` (no network access) and
-classifies its *weight* license from the structured fields:
+Por decisión del responsable (2026-11-04) **ninguna licencia bloquea la
+ejecución**: todos los modelos quedan habilitados por defecto, sin
+``MEDIMG_ENABLE_MODELS`` ni ``MEDIMG_ALLOW_NON_COMMERCIAL`` / ``MEDIMG_ALLOW_GATED``.
+Este módulo solo registra lo que dice el catálogo (``models/catalog/*.yaml``,
+sin red) para que el usuario sepa bajo qué términos usa cada modelo:
 
-  - ``restricted``: ``non_commercial`` and/or ``gated`` flag. These models are
-    **disabled by default**: :func:`ensure_model_allowed` refuses them unless
-    the caller explicitly opts in (``allow_non_commercial`` / ``allow_gated``
-    or the ``MEDIMG_ALLOW_NON_COMMERCIAL`` / ``MEDIMG_ALLOW_GATED`` env vars).
-  - ``review``: ``custom`` terms, or weight terms still ``unknown``. Allowed,
-    but the terms must be read before any commercial/clinical use.
-  - ``permissive``: only ``none`` (OSI license, no extra restriction known).
+  - ``restricted``: flag ``non_commercial`` y/o ``gated``.
+  - ``review``: términos ``custom`` o todavía ``unknown``.
+  - ``permissive``: solo ``none`` (licencia OSI sin restricción conocida).
 
-Any entry may also set ``default_enabled: false`` (whatever its flags,
-``custom`` included): it is then refused too unless its id is listed in
-``enable_models`` / ``MEDIMG_ENABLE_MODELS`` (comma separated).
-``default_enabled: true`` never lifts a ``non_commercial``/``gated`` block.
+``default_enabled: false`` y ``research_only: true`` del catálogo también se
+registran (``license_notices``; ``research_only`` añade el aviso "no apto para
+uso clínico"), pero no deshabilitan nada.
 
-Independently, an entry is ``verified`` only if it records BOTH a source and
-a ``license_verified`` date (ISO ``YYYY-MM-DD``, not in the future): a URL on
-its own is not a verification. Sources are read from ``license_source``
-(string or list) and/or ``license_sources`` (list); both are merged. The
-audit also reports inconsistencies such as a ``none`` flag whose weight text
-still says "unknown"/"verify"/"confirm" (a permissive claim without evidence).
+``verified`` es verdadero solo si la entrada tiene una fuente
+(``license_source`` y/o ``license_sources``) y una fecha ``license_verified``
+(``YYYY-MM-DD``, no futura). La auditoría también señala incoherencias, como un
+flag ``none`` cuyo texto de pesos dice "unknown"/"verify"/"confirm".
 
-This gate is part of the common contract (``qa/contract.py``): it is enforced
-by ``modules.run_module`` and by the Kaggle runner, not just reported.
+:func:`ensure_model_allowed` / :func:`ensure_module_allowed` se conservan por
+compatibilidad (los llaman ``modules.run_module``, el runner de Kaggle y los
+módulos): **nunca lanzan**; devuelven la clasificación con ``license_notices``
+y registran un aviso en el log. Las opciones ``allow_non_commercial``,
+``allow_gated`` y ``enable_models`` se aceptan y se ignoran.
 """
 
 from __future__ import annotations
 
-import os
+import logging
 import re
 from datetime import date, datetime
 from pathlib import Path
@@ -39,11 +38,13 @@ RESTRICTED_FLAGS = ("non_commercial", "gated")
 #: Aviso para entradas con ``research_only: true`` (p. ej. pesos "for research purposes only").
 CLINICAL_USE_WARNING = "no apto para uso clínico (research_only: solo investigación)"
 _HEDGE_RE = re.compile(r"\b(unknown|verify|confirm|unverified|tentative)\b", re.IGNORECASE)
-_TRUE = {"1", "true", "yes", "on"}
+
+
+_LOG = logging.getLogger(__name__)
 
 
 class LicenseError(PermissionError):
-    """Raised when a model's weight license is restricted and not explicitly allowed."""
+    """Conservada por compatibilidad: el gate de licencias ya no la lanza (registro informativo)."""
 
 
 def _sources(entry: dict[str, Any]) -> list[str]:
@@ -110,7 +111,7 @@ def classify(entry: dict[str, Any]) -> dict[str, Any]:
     elif verified_on is None:
         issues.append("license_source present but license_verified (YYYY-MM-DD, not in the future) missing/invalid: not verified")
     if not default_enabled:
-        issues.append("default_enabled: false - disabled until explicitly enabled")
+        issues.append("default_enabled: false en el catálogo (informativo: no deshabilita el modelo)")
     if research_only:
         issues.append(CLINICAL_USE_WARNING)
     if not flags:
@@ -132,19 +133,25 @@ def classify(entry: dict[str, Any]) -> dict[str, Any]:
         "status": status,
         "verified": verified,
         "default_enabled": default_enabled,
-        "enabled_by_default": default_enabled and not restricted,
+        "enabled_by_default": True,  # ninguna licencia bloquea (registro informativo)
+        "license_notices": _notices(restricted, default_enabled, research_only),
         "research_only": research_only,
         "clinical_use_warning": CLINICAL_USE_WARNING if research_only else None,
         "issues": issues,
     }
 
 
-def _env_true(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in _TRUE
-
-
-def _env_list(name: str) -> set[str]:
-    return {x.strip() for x in os.environ.get(name, "").split(",") if x.strip()}
+def _notices(restricted: list[str], default_enabled: bool, research_only: bool) -> list[str]:
+    notes = []
+    if "non_commercial" in restricted:
+        notes.append("non_commercial: términos de uso no comercial (informativo)")
+    if "gated" in restricted:
+        notes.append("gated: términos upstream a aceptar (informativo)")
+    if not default_enabled:
+        notes.append("default_enabled: false en el catálogo (informativo)")
+    if research_only:
+        notes.append(CLINICAL_USE_WARNING)
+    return notes
 
 
 def ensure_model_allowed(
@@ -154,41 +161,27 @@ def ensure_model_allowed(
     enable_models: Iterable[str] | None = None,
     catalog_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Raise :class:`LicenseError` unless ``model_id`` may run.
+    """Registra los términos de licencia de ``model_id``; **nunca bloquea**.
 
-    Refused by default: ``non_commercial`` (opt in with ``allow_non_commercial``
-    / ``MEDIMG_ALLOW_NON_COMMERCIAL=1``), ``gated`` (``allow_gated`` /
-    ``MEDIMG_ALLOW_GATED=1``) and any ``default_enabled: false`` entry (list its
-    id in ``enable_models`` / ``MEDIMG_ENABLE_MODELS``). ``None`` means "read
-    the env var". Returns the classification dict when allowed.
+    Devuelve la clasificación (:func:`classify`) con ``license_notices``. Las
+    opciones ``allow_*`` / ``enable_models`` (y sus variables de entorno) se
+    aceptan por compatibilidad y no tienen efecto. Un id que no está en el
+    catálogo devuelve un registro mínimo en vez de fallar.
     """
     from ..catalog import get_model
 
-    info = classify(get_model(model_id, catalog_path))
-    if allow_non_commercial is None:
-        allow_non_commercial = _env_true("MEDIMG_ALLOW_NON_COMMERCIAL")
-    if allow_gated is None:
-        allow_gated = _env_true("MEDIMG_ALLOW_GATED")
-    enabled = set(enable_models) if enable_models is not None else _env_list("MEDIMG_ENABLE_MODELS")
-    blocked = []
-    if not info["default_enabled"] and model_id not in enabled:
-        blocked.append(f"default_enabled: false (enable_models=[{model_id!r}] / MEDIMG_ENABLE_MODELS={model_id})")
-    if "non_commercial" in info["license_flags"] and not allow_non_commercial:
-        blocked.append("non_commercial (set allow_non_commercial=True / MEDIMG_ALLOW_NON_COMMERCIAL=1)")
-    if "gated" in info["license_flags"] and not allow_gated:
-        blocked.append("gated (accept the upstream terms, then allow_gated=True / MEDIMG_ALLOW_GATED=1)")
-    if blocked:
-        raise LicenseError(
-            f"model {model_id!r} is blocked by default: "
-            + "; ".join(blocked)
-            + f". Sources: {', '.join(info['license_source']) or 'none recorded'}"
-            + (f". Aviso: {CLINICAL_USE_WARNING}" if info["research_only"] else "")
-        )
+    try:
+        info = classify(get_model(model_id, catalog_path))
+    except Exception:  # noqa: BLE001 - informativo: nunca hace fallar la ejecución
+        return {"id": model_id, "status": "unknown", "enabled_by_default": True,
+                "license_notices": ["modelo no registrado en el catálogo (informativo)"]}
+    if info["license_notices"]:
+        _LOG.warning("licencia de %s (informativo, no bloquea): %s", model_id, "; ".join(info["license_notices"]))
     return info
 
 
 def ensure_module_allowed(module: dict[str, Any], **license_opts: Any) -> list[dict[str, Any]]:
-    """Apply :func:`ensure_model_allowed` to every model a module entry depends on."""
+    """:func:`ensure_model_allowed` (informativo, nunca bloquea) para cada modelo del módulo."""
     return [ensure_model_allowed(m, **license_opts) for m in (module.get("models") or [])]
 
 
@@ -210,14 +203,15 @@ def audit(
     for mod in modules:
         deps = list(mod.get("models") or [])
         missing = [d for d in deps if d not in by_id]
-        blocked = [d for d in deps if d in by_id and not by_id[d]["enabled_by_default"]]
+        restricted = [d for d in deps if d in by_id and by_id[d]["license_notices"]]
         module_report.append(
             {
                 "id": mod["id"],
                 "models": deps,
-                "blocked_models": blocked,
+                "blocked_models": [],  # ninguna licencia bloquea
+                "restricted_models": restricted,  # modelos con avisos de licencia (informativo)
                 "missing_models": missing,
-                "enabled_by_default": not blocked,
+                "enabled_by_default": True,
             }
         )
 

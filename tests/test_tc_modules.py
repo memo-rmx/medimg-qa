@@ -90,40 +90,48 @@ def test_tc_modules_registered_as_implemented(mid):
     assert mid in registered_implementations()
 
 
-def test_licensed_task_refused_by_default(tmp_path):
-    with pytest.raises(PermissionError):
-        _ct.segment(tmp_path / "x.nii.gz", tmp_path, "coronary_arteries", adapter=FakeTotalSeg({}))
-
-
 @pytest.mark.parametrize("key", [None, "", "   "])
-def test_allow_licensed_requires_license_number(tmp_path, key):
+def test_licensed_task_requires_upstream_license_number(tmp_path, key):
+    """No opt-in of ours: the only requirement is upstream's license key (clear error, no paths)."""
     fake = FakeTotalSeg({})
-    with pytest.raises(PermissionError, match="license_number"):
-        _ct.segment(tmp_path / "x.nii.gz", tmp_path, "coronary_arteries", allow_licensed=True, license_number=key, adapter=fake)
+    secret = tmp_path / "SYNTHPATIENT_1.2.840.99999" / "x.nii.gz"
+    with pytest.raises(ValueError, match="license_number") as e:
+        _ct.segment(secret, tmp_path, "coronary_arteries", license_number=key, adapter=fake)
     assert fake.calls == []  # refused before running anything
+    assert str(secret) not in str(e.value) and "SYNTHPATIENT" not in str(e.value)
 
 
-def test_allow_licensed_with_key_runs_and_open_tasks_never_get_key(tmp_path):
+def test_licensed_task_with_key_runs_and_open_tasks_never_get_key(tmp_path):
     ct = _save(np.zeros((6, 6, 6)), tmp_path / "ct.nii.gz")
     fake = FakeTotalSeg({})
-    _ct.segment(ct, tmp_path / "a", "coronary_arteries", allow_licensed=True, license_number="aca_123", adapter=fake)
+    _ct.segment(ct, tmp_path / "a", "coronary_arteries", license_number="aca_123", adapter=fake)
     assert fake.calls[-1]["license_number"] == "aca_123"
     _ct.segment(ct, tmp_path / "b", "total", roi_subset=["heart"], license_number="aca_123", adapter=fake)
     assert fake.calls[-1]["license_number"] is None
+    with pytest.raises(TypeError):  # the old opt-in no longer exists in _ct.segment
+        _ct.segment(ct, tmp_path / "c", "coronary_arteries", allow_licensed=True, license_number="aca_1", adapter=fake)
 
 
-def test_cac_coronary_with_license_runs(tmp_path):
+def test_cac_coronary_with_license_number_runs_without_opt_in(tmp_path):
     ct = np.full(SHAPE, 40.0)
     heart = _ball((20, 20, 20), 8)
     cor = _box((27, 20, 18), (29, 22, 21))
     ct[cor] = 500.0
     path = _save(ct, tmp_path / "ct.nii.gz")
     fake = FakeTotalSeg({"total": {"heart": heart}, "coronary_arteries": {"coronary_arteries": cor}})
-    out = cac.run(path, tmp_path / "o", adapter=fake, region="coronary", allow_licensed=True, license_number="aca_1")
+    out = cac.run(path, tmp_path / "o", adapter=fake, region="coronary", license_number="aca_1")
     assert out["status"] == "ok" and out["agatston_score"] > 0
     assert out["requires_validation"] is False
-    with pytest.raises(PermissionError, match="license_number"):
-        cac.run(path, tmp_path / "o2", adapter=fake, region="coronary", allow_licensed=True)
+    assert fake.calls[-1]["task"] == "coronary_arteries" and fake.calls[-1]["license_number"] == "aca_1"
+    # the old opt-in is accepted and ignored (same result)
+    old = cac.run(path, tmp_path / "o1", adapter=fake, region="coronary", allow_licensed=False, license_number="aca_1")
+    assert old["agatston_score"] == out["agatston_score"]
+    n_calls = len(fake.calls)
+    for kw in ({}, {"allow_licensed": True}):
+        with pytest.raises(ValueError, match="license_number") as e:
+            cac.run(path, tmp_path / "o2", adapter=fake, region="coronary", **kw)
+        assert str(tmp_path) not in str(e.value)
+    assert len(fake.calls) == n_calls  # fails before any segmentation
 
 
 # --------------------------------------------------------------------- mask geometry / missing
@@ -431,14 +439,14 @@ def test_tc_cac_heart_region_excludes_aorta_and_bone(tmp_path):
     assert "roi_subset" in fake.calls[0] and "heart" in fake.calls[0]["roi_subset"]
 
 
-def test_tc_cac_contrast_not_assessable_and_coronary_gated(tmp_path):
+def test_tc_cac_contrast_not_assessable_and_coronary_needs_key(tmp_path):
     ct = np.full(SHAPE, 300.0)
     heart = _ball((20, 20, 20), 8)
     path = _save(ct, tmp_path / "ct.nii.gz")
     fake = FakeTotalSeg({"total": {"heart": heart}})
     assert cac.run(path, tmp_path / "o", adapter=fake)["status"] == "not_assessable"
     ct2 = _save(np.full(SHAPE, 40.0), tmp_path / "ct2.nii.gz")
-    with pytest.raises(PermissionError):
+    with pytest.raises(ValueError, match="license_number"):  # upstream needs a key, not an opt-in
         cac.run(ct2, tmp_path / "o2", adapter=fake, region="coronary")
 
 

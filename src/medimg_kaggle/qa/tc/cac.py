@@ -12,10 +12,12 @@ Coronary region:
 - default ``region="heart"``: TotalSegmentator ``total`` (Apache-2.0) heart
   mask dilated by ``heart_margin_mm`` minus a dilated aorta and thoracic bones.
   This is a PROXY: valve/annular calcifications inside the heart are counted.
-- ``region="coronary"``: TotalSegmentator ``coronary_arteries`` subtask. It is
-  license-gated (free non-commercial academic or paid commercial license from
-  the University of Basel), so it is never used unless the caller passes
-  ``region="coronary", allow_licensed=True, license_number=...``.
+- ``region="coronary"``: TotalSegmentator ``coronary_arteries`` subtask. Its
+  license terms (free non-commercial academic or paid commercial license from
+  the University of Basel) are informational only here, but upstream needs a
+  license key to download the weights, so ``region="coronary"`` requires
+  ``license_number=...`` (missing key -> clear ``ValueError``, no paths). The
+  old ``allow_licensed`` option is accepted and ignored.
 
 Contrast-enhanced scans are reported ``not_assessable`` (the 130 HU threshold
 is meaningless with iodinated blood pool).
@@ -103,7 +105,8 @@ def _dilate_mm(mask: Any, vol: _ct.Volume, mm: float) -> Any:
 def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: Any) -> dict[str, Any]:
     """tc_cac entry point.
 
-    Options: ``region`` (heart|coronary), ``allow_licensed``, ``license_number``,
+    Options: ``region`` (heart|coronary), ``license_number`` (required by upstream
+    for ``region="coronary"``; ``allow_licensed`` is ignored),
     ``heart_margin_mm`` (default 5), ``min_area_mm2`` (default 1),
     ``max_blood_hu`` (contrast check, default 150), ``device``, ``adapter``.
     """
@@ -115,6 +118,13 @@ def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: An
 
     if region_kind not in ("heart", "coronary"):
         raise ValueError(f"unknown region {region_kind!r} (expected 'heart' or 'coronary')")
+    if region_kind == "coronary" and not str(opts.get("license_number") or "").strip():
+        # Upstream requirement (TotalSegmentator will not download these weights without a key),
+        # not a license block of ours: fail early, before any segmentation.
+        raise ValueError(
+            "region='coronary' uses the TotalSegmentator coronary_arteries task, which requires a "
+            "license_number (TotalSegmentator license key) to download its weights; none was given"
+        )
     rs = bool(opts.get("resample_masks", False))
 
     result: dict[str, Any] = {
@@ -150,12 +160,11 @@ def run(study_path: Path | str, output_dir: Path | str | None = None, **opts: An
                         ct_path,
                         output_dir / "seg_coronary",
                         "coronary_arteries",
-                        allow_licensed=bool(opts.get("allow_licensed", False)),
                         license_number=opts.get("license_number"),
                         **seg_kw,
                     )
                     region = _dilate_mm(_ct.require_mask(cor, "coronary_arteries", vol, resample=rs), vol, 2.0)
-                    result["method"] = "TotalSegmentator coronary_arteries (license-gated) dilated 2 mm"
+                    result["method"] = "TotalSegmentator coronary_arteries (upstream license key) dilated 2 mm"
                 else:
                     region = _dilate_mm(heart, vol, float(opts.get("heart_margin_mm", 5.0)))
                     region &= ~_dilate_mm(_ct.require_mask(total, "aorta", vol, resample=rs), vol, 2.0)

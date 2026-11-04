@@ -44,9 +44,10 @@ modules:
     priority: P1
     status: implemented
     models: [totalsegmentator]
-    # Opt-in only (license-gated TotalSegmentator coronary_arteries, needs a license_number):
+    # Optional, with region="coronary": TotalSegmentator coronary_arteries (license terms are
+    # informational; upstream needs a license_number to download its weights):
     optional_models: [coronary_calcium]
-    description: Agatston-like coronary artery calcium score on non-contrast CT (heart-region proxy by default; license-gated coronary_arteries task only on request).
+    description: Agatston-like coronary artery calcium score on non-contrast CT (heart-region proxy by default; coronary_arteries task with region="coronary" and an upstream license_number).
 
   - id: tc_bmd
     modality: tc
@@ -60,11 +61,11 @@ modules:
     priority: P2
     status: implemented
     models: [radar]
-    # The module applies the common license gate itself before downloading or
-    # running RADAR (non_commercial + default_enabled: false), so it receives
-    # the opt-ins instead of having them consumed by run_module.
+    # Licencias solo informativas (2026-11-04): el módulo registra él mismo los
+    # avisos de licencia de RADAR (non_commercial, research_only) al usarlo y
+    # los devuelve en license_notices; nunca bloquea.
     license_gate: on_use
-    description: "RESEARCH ONLY, NOT FOR CLINICAL USE. RADAR (Alibaba DAMO, CC BY-NC-SA 4.0) vision-language model on contrast-enhanced abdominal CT - uncalibrated scores for 146 findings in 18 organs. Blocked by default: needs MEDIMG_ENABLE_MODELS=radar and MEDIMG_ALLOW_NON_COMMERCIAL=1; weights are downloaded only inside Kaggle."
+    description: "RESEARCH ONLY, NOT FOR CLINICAL USE. RADAR (Alibaba DAMO, CC BY-NC-SA 4.0) vision-language model on contrast-enhanced abdominal CT - uncalibrated scores for 146 findings in 18 organs. Enabled by default (license terms are informational only, reported in license_notices); weights are downloaded only inside Kaggle."
 
   - id: rx_chest
     modality: rx

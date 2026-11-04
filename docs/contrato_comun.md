@@ -48,38 +48,28 @@ Ningún módulo exporta en claro StudyInstanceUID, SeriesInstanceUID, SOPInstanc
 - **Errores.** `contract.error_fields(exc, contract.input_replacements(input, dataset))` devuelve `{"status": "error", "error_type": "Tipo", "error": "Tipo: mensaje saneado"}`; **no** se exporta el traceback. El mensaje pasa por `contract.scrub_text`: ruta del input (absoluta o relativa), sus componentes y stems (`<input>`), el directorio del dataset (`<dataset>`), cualquier otra ruta absoluta (`<path>`) y cualquier token con forma de UID (`<uid>`).
 - **Hallazgos de `common_prior_comparison`.** Los `id` de hallazgo vienen del input y se exportan solo como `contract.pseudonymize(id, "fd")`.
 
-## 3. Licencias de pesos (bloqueo real)
+## 3. Licencias de pesos (solo registro informativo)
 
-Cada entrada de `models/catalog/*.yaml` documenta su licencia:
+> **Decisión del responsable (2026-11-04): ninguna licencia bloquea la ejecución.** Todos los modelos del catálogo quedan habilitados por defecto, sin `MEDIMG_ENABLE_MODELS`, `MEDIMG_ALLOW_NON_COMMERCIAL` ni `MEDIMG_ALLOW_GATED`. La responsabilidad de respetar los términos de cada modelo (p. ej. uso no comercial) es de quien ejecuta los trabajos.
+
+Cada entrada de `models/catalog/*.yaml` sigue documentando su licencia, como registro:
 
 - `license_flags`: `none` | `custom` | `non_commercial` | `gated`.
 - `license_source` (texto o lista) y/o `license_sources` (lista): URL del LICENSE o de la model card de donde se leyeron los términos. Ambos campos se combinan.
 - `license_verified: "AAAA-MM-DD"`: fecha de la verificación. **Una URL sola no cuenta como verificación**: `verified` solo es verdadero si hay URL y una fecha válida que no esté en el futuro.
-- `research_only: true` (opcional): pesos solo para investigación. `common_license_audit` lo reporta con el aviso **"no apto para uso clínico"** (`research_only`, `clinical_use_warning`) y el `LicenseError` lo repite. No habilita ni bloquea nada por sí solo: combínalo con `non_commercial` y/o `default_enabled: false`.
-- `default_enabled: false` (opcional, en cualquier entrada, incluidas las `custom`): el modelo queda deshabilitado hasta que se habilite explícitamente.
+- `research_only: true` (opcional): pesos solo para investigación. `common_license_audit` lo reporta con el aviso **"no apto para uso clínico"** (`research_only`, `clinical_use_warning`).
+- `default_enabled` (opcional): se registra, pero ya **no deshabilita** el modelo.
 
-`license_audit.ensure_model_allowed()` / `ensure_module_allowed()` **bloquean** (lanzan `LicenseError`) por defecto:
+`license_audit.ensure_model_allowed()` / `ensure_module_allowed()` se conservan por compatibilidad y **nunca lanzan**: devuelven la clasificación con `license_notices` (p. ej. `non_commercial`, `gated`, `research_only`) y escriben un aviso en el log. Las opciones `allow_non_commercial`, `allow_gated`, `enable_models`, sus variables de entorno y los flags `generate-job --allow-non-commercial/--allow-gated/--enable-model` se aceptan y no tienen efecto.
 
-| Caso | Cómo habilitarlo explícitamente |
-|---|---|
-| `non_commercial` | `allow_non_commercial=True` · `MEDIMG_ALLOW_NON_COMMERCIAL=1` · `generate-job --allow-non-commercial` |
-| `gated` | aceptar antes los términos upstream, y luego `allow_gated=True` · `MEDIMG_ALLOW_GATED=1` · `generate-job --allow-gated` |
-| `default_enabled: false` | `enable_models=["id"]` · `MEDIMG_ENABLE_MODELS=id1,id2` · `generate-job --enable-model id` |
-
-`default_enabled: true` nunca levanta un bloqueo `non_commercial` o `gated`.
-
-Dónde se aplica el bloqueo (no basta con reportarlo):
-
-- `modules.run_module()` revisa todos los modelos del módulo antes de ejecutarlo (modo por defecto, `license_gate: upfront`). Las opciones `allow_*` y `enable_models` las consume el bloqueo y no se pasan al módulo.
-- Módulos con `license_gate: on_use` en `models/modules.yaml`: `run_module()` **no** los bloquea de antemano y **les pasa** `allow_*`/`enable_models`. El módulo aplica la misma política (`ensure_model_allowed`, mismas variables de entorno) solo al modelo que realmente usa para inferir, justo antes de cargar o descargar sus pesos. Si no hay inferencia con pesos del catálogo (landmarks manuales o de sidecar, `model=`/`predict=` inyectados), no se exige la licencia de un modelo que no se usa. `modules.license_gate_mode(entrada)` devuelve `upfront` u `on_use` (otro valor es un error).
-- `kaggle/runner_template.py` revisa el módulo o modelo **antes** de instalar dependencias. Si lo rechaza, escribe un `manifest.json` con `status: "blocked_by_license"` y sale con código **4**. Excepción: en módulos `on_use` el runner no puede saber de antemano si un caso necesitará el modelo, así que no bloquea antes de instalar; el bloqueo ocurre por caso, que queda con `status: "blocked_by_license"` (con `error_type`/`error` saneados como cualquier error), y si todos los casos considerados se bloquean sale con código **4**. Una corrida de un modelo crudo (`MEDIMG_MODEL_ID`) se sigue bloqueando antes de instalar.
-
-`common_license_audit` reporta el estado de todo el catálogo: modelos verificados y no verificados, restringidos, `default_enabled: false`, afirmaciones permisivas sin evidencia, y los módulos que quedan bloqueados.
+- `modules.run_module()` descarta esas opciones y nunca bloquea. `license_gate: upfront|on_use` en `models/modules.yaml` solo indica dónde se registran los avisos (`modules.license_gate_mode`).
+- `kaggle/runner_template.py` ya no rechaza trabajos ni casos por licencia (desaparecen `status: "blocked_by_license"` y el código de salida 4); el `manifest.json` lleva `license_notices` (avisos del catálogo por modelo, informativo).
+- `common_license_audit` reporta el estado de todo el catálogo: verificados y no verificados, restringidos, `research_only`, afirmaciones permisivas sin evidencia y, por módulo, `restricted_models` (modelos con avisos). `blocked_models` siempre está vacío y `enabled_by_default` siempre es verdadero.
 
 ## 4. Qué debe hacer un módulo nuevo
 
-1. Declarar sus modelos en `models/modules.yaml`. El bloqueo de licencias se aplica solo, vía `run_module`.
-2. Para cada modelo nuevo del catálogo, registrar `license_source(s)` y `license_verified`, y marcar `non_commercial`/`gated`/`default_enabled: false` cuando corresponda.
+1. Declarar sus modelos en `models/modules.yaml`. Los avisos de licencia se registran solos, vía `run_module` (no bloquean).
+2. Para cada modelo nuevo del catálogo, registrar `license_source(s)` y `license_verified`, y marcar `non_commercial`/`gated`/`research_only` cuando corresponda (informativo).
 3. Si exporta datos derivados de DICOM: pseudonimizar con `contract.pseudonymize` y devolver un bloque `identity`.
 4. Declarar el esquema de su resultado en `export.MODULE_SCHEMAS` (si no, el manifest no exporta nada de él).
 5. Si compara estudios: usar `contract.check_same_subject` (o `prior_comparison.compare`).

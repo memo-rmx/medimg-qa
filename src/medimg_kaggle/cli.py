@@ -70,11 +70,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--out", required=True, help="job output directory, e.g. jobs/my-job")
     p_gen.add_argument("--title", default=None, help="Kaggle kernel title")
     p_gen.add_argument("--allow-non-commercial", action="store_true",
-                       help="opt in to non_commercial model weights (research/evaluation use only)")
+                       help="sin efecto (las licencias son solo informativas); se acepta por compatibilidad")
     p_gen.add_argument("--allow-gated", action="store_true",
-                       help="opt in to gated model weights (upstream terms must already be accepted)")
+                       help="sin efecto (las licencias son solo informativas); se acepta por compatibilidad")
     p_gen.add_argument("--enable-model", action="append", default=[],
-                       help="explicitly enable a default_enabled:false catalog model (repeatable)")
+                       help="sin efecto (todos los modelos están habilitados); se acepta por compatibilidad")
     p_gen.set_defaults(func=_cmd_generate_job)
 
     p_push = sub.add_parser("push-job", help="push a generated job directory to Kaggle")
