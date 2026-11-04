@@ -18,7 +18,9 @@ Inputs are validated before inference: a DICOM input must be a single
 study and patient (one StudyInstanceUID and PatientID) and a US thyroid acquisition (BodyPartExamined
 or descriptions); header-less ``.npy``/``.avi`` inputs require the caller to
 assert ``acquisition="thyroid"``. Weights are loaded with
-``torch.load(weights_only=True)``. If the source declares
+``eco_common.safe_torch_load`` (``weights_only=True``; repairs re-zipped
+checkpoints that fail with ``Expected hasRecord("version")``, unwraps a zipped
+``.pth`` and accepts TorchScript via ``torch.jit.load``). If the source declares
 ``BurnedInAnnotation=YES`` the case is flagged and the mask is not exported.
 
 LICENSE: code is MIT, but the trained checkpoints (and the TN3K dataset)

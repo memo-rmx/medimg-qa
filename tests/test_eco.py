@@ -927,3 +927,158 @@ def test_eco_thyroid_passes_allowlist_and_redacts_injected(tmp_path, fake_torch)
     assert redacted == 2
     text = json.dumps(clean)
     assert str(tmp_path) not in text and SYNTH_PATIENT_ID not in text
+
+
+# --------------------------------------------------------------------------- carga robusta de pesos
+import contextlib  # noqa: E402
+from pathlib import Path  # noqa: E402
+import zipfile  # noqa: E402
+
+from medimg_kaggle.adapters import echonet_dynamic, thyroid_trfe  # noqa: E402
+from medimg_kaggle.adapters.eco_common import repair_torch_archive  # noqa: E402
+
+
+class _ZipTorch:
+    """torch falso que lee el zip como PyTorchStreamReader: raíz = carpeta del primer registro."""
+
+    def __init__(self):
+        self.loaded: list[str] = []
+        self.jit_loaded: list[str] = []
+        self.jit = types.SimpleNamespace(load=self._jit_load)
+
+    def load(self, path, map_location=None, weights_only=None):
+        assert weights_only is True
+        with zipfile.ZipFile(path) as zf:
+            names = zf.namelist()
+            root = names[0].split("/", 1)[0]
+            if f"{root}/version" not in names and f"{root}/.data/version" not in names:
+                raise RuntimeError('PytorchStreamReader failed reading zip archive: Expected hasRecord("version") to be true')
+            if f"{root}/constants.pkl" in names:
+                raise RuntimeError("this is a TorchScript archive; use torch.jit.load")
+            self.loaded.append(Path(path).name)
+            return {"state_dict": json.loads(zf.read(f"{root}/data.pkl"))}
+
+    def _jit_load(self, path, map_location=None):
+        self.jit_loaded.append(Path(path).name)
+        return types.SimpleNamespace(state_dict=lambda: {"conv.weight": "jit"})
+
+
+def _torch_zip(path: Path, entries: dict[str, bytes | str]) -> Path:
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in entries.items():
+            zf.writestr(name, data)
+    return path
+
+
+@pytest.fixture
+def zip_torch(monkeypatch):
+    fake = _ZipTorch()
+    mod = types.ModuleType("torch")
+    mod.load, mod.jit = fake.load, fake.jit
+    monkeypatch.setitem(sys.modules, "torch", mod)
+    return fake
+
+
+STATE = json.dumps({"conv.weight": [1, 2]})
+
+
+def test_trfe_checkpoint_without_version_record_is_repaired(tmp_path, zip_torch):
+    # Reproduce el fallo de Kaggle: zip re-comprimido con una carpeta extra y sin 'version'.
+    ckpt = _torch_zip(tmp_path / "trfeplus_tn3k.pth", {"TRFE+/archive/data.pkl": STATE, "TRFE+/archive/data/0": b"\0" * 8})
+    before = ckpt.read_bytes()
+    with pytest.raises(RuntimeError, match="hasRecord"):
+        zip_torch.load(ckpt, weights_only=True)
+    assert safe_torch_load(ckpt, "cpu") == {"state_dict": {"conv.weight": [1, 2]}}
+    assert zip_torch.loaded == ["repaired.pt"] and ckpt.read_bytes() == before  # original intacto
+
+
+def test_zip_wrapping_a_checkpoint_is_extracted(tmp_path, zip_torch):
+    inner = _torch_zip(tmp_path / "inner_src.pth", {"archive/data.pkl": STATE, "archive/version": "3\n"})
+    outer = _torch_zip(tmp_path / "download.pth", {"weights/trfeplus.pth": inner.read_bytes()})
+    assert safe_torch_load(outer, "cpu")["state_dict"] == {"conv.weight": [1, 2]}
+    assert zip_torch.loaded == ["inner.pth"]
+
+
+def test_torchscript_archive_loaded_with_jit_state_dict(tmp_path, zip_torch):
+    ts = _torch_zip(tmp_path / "trfe_ts.pt", {"m/data.pkl": "{}", "m/constants.pkl": "x", "m/code/m.py": "", "m/version": "3\n"})
+    assert safe_torch_load(ts, "cpu") == {"conv.weight": "jit"}
+    assert zip_torch.jit_loaded == ["repaired.pt"]
+
+
+def test_unrepairable_zip_raises_original_error(tmp_path, zip_torch):
+    bad = _torch_zip(tmp_path / "w.pth", {"readme.txt": "no weights", "other.txt": "x"})
+    assert repair_torch_archive(bad, tmp_path) is None
+    with pytest.raises(RuntimeError, match="hasRecord"):
+        safe_torch_load(bad, "cpu")
+    plain = tmp_path / "legacy.pth"
+    plain.write_bytes(b"not a zip")
+    assert repair_torch_archive(plain, tmp_path) is None
+
+
+def test_load_trfeplus_accepts_repaired_checkpoint(tmp_path, zip_torch, monkeypatch):
+    repo = tmp_path / "TRFE-Net"
+    (repo / "model").mkdir(parents=True)
+    (repo / "model" / "trfeplus.py").write_text(
+        "class TRFEPLUS:\n"
+        "    def __init__(self, in_ch, out_ch): self.state = None\n"
+        "    def load_state_dict(self, s): self.state = s\n"
+        "    def to(self, d): return self\n"
+        "    def eval(self): return self\n", encoding="utf-8")
+    monkeypatch.delitem(sys.modules, "model", raising=False)
+    monkeypatch.delitem(sys.modules, "model.trfeplus", raising=False)
+    ckpt = _torch_zip(tmp_path / "trfe.pth", {"x/archive/data.pkl": json.dumps({"module.conv.weight": [3]})})
+    net = thyroid_trfe.load_trfeplus(repo, ckpt, "cpu")
+    assert net.state == {"conv.weight": [3]}
+
+
+class _NumpyNameTorch:
+    """torch falso con weights_only estricto por NOMBRE de global, como el real."""
+
+    def __init__(self, needed: str, tuples_supported: bool = True):
+        self.needed, self.tuples_supported = needed, tuples_supported
+        self.allowed: set[str] = set()
+        self.serialization = types.SimpleNamespace(safe_globals=self._safe_globals)
+
+    @contextlib.contextmanager
+    def _safe_globals(self, entries):
+        names = set()
+        for e in entries:
+            if isinstance(e, tuple):
+                if not self.tuples_supported:
+                    raise TypeError("tuples not supported")
+                names.add(e[1])
+            else:
+                names.add(f"{e.__module__}.{e.__name__}")
+        self.allowed = names
+        try:
+            yield
+        finally:
+            self.allowed = set()
+
+    def load(self, path, map_location=None, weights_only=None):
+        if self.needed not in self.allowed:
+            raise RuntimeError(f"Weights only load failed: Unsupported global: GLOBAL {self.needed}")
+        return {"state_dict": {}, "r2": 0.8}
+
+
+@pytest.mark.parametrize("needed", ["numpy.core.multiarray.scalar", "numpy._core.multiarray.scalar",
+                                    "numpy.core.multiarray._reconstruct"])
+def test_echonet_numpy1_checkpoint_loads_with_numpy2_names(tmp_path, monkeypatch, needed):
+    fake = _NumpyNameTorch(needed)
+    mod = types.ModuleType("torch")
+    mod.load, mod.serialization = fake.load, fake.serialization
+    monkeypatch.setitem(sys.modules, "torch", mod)
+    ckpt = tmp_path / "r2plus1d_18_32_2_pretrained.pt"
+    ckpt.write_bytes(b"synthetic")
+    before = ckpt.read_bytes()
+    state, checkpoint = echonet_dynamic.load_checkpoint(ckpt, "cpu")
+    assert state == {} and checkpoint["r2"] == 0.8 and ckpt.read_bytes() == before  # sin re-guardar
+
+
+def test_numpy_safe_globals_cover_both_numpy_namespaces():
+    from medimg_kaggle.adapters.eco_common import _numpy_safe_globals
+
+    _, aliases = _numpy_safe_globals()
+    names = {n for _, n in aliases}
+    assert {"numpy.core.multiarray.scalar", "numpy._core.multiarray.scalar",
+            "numpy.core.multiarray._reconstruct", "numpy._core.multiarray._reconstruct"} <= names

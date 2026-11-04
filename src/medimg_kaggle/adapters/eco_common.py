@@ -212,13 +212,36 @@ def resize_bilinear(img: Any, out_h: int, out_w: int) -> Any:
 # --------------------------------------------------------------------------- weights
 
 
-def safe_torch_load(path: Path | str, device: str = "cpu") -> Any:
-    """``torch.load(..., weights_only=True)``: never unpickles arbitrary objects.
+def _numpy_safe_globals() -> tuple[list[Any], list[tuple[Any, str]]]:
+    """Globals de numpy que los checkpoints upstream llevan (escalares ``r2``/``loss``, arrays).
 
-    Upstream EchoNet checkpoints also carry numpy scalars (``r2``, ``loss``);
-    those exact numpy types are allow-listed via ``torch.serialization.safe_globals``
-    when available, still with ``weights_only=True``.
+    Devuelve ``(objetos, alias)``. Los alias registran cada objeto con su nombre
+    de numpy 1.x (``numpy.core.multiarray.*``) y de numpy 2.x
+    (``numpy._core.multiarray.*``): ``weights_only`` compara por nombre, así que un
+    checkpoint guardado con numpy 1 carga con numpy>=2 **sin re-guardarlo**.
     """
+    import numpy as np
+
+    core = getattr(np, "_core", None) or getattr(np, "core")
+    ma = core.multiarray
+    objs: list[Any] = [np.dtype, np.ndarray]
+    aliases: list[tuple[Any, str]] = []
+    for attr in ("scalar", "_reconstruct"):
+        obj = getattr(ma, attr, None)
+        if obj is None:
+            continue
+        objs.append(obj)
+        aliases += [(obj, f"numpy.core.multiarray.{attr}"), (obj, f"numpy._core.multiarray.{attr}")]
+    dtypes = getattr(np, "dtypes", None)
+    for name in ("Float64DType", "Float32DType", "Int64DType", "Int32DType", "BoolDType"):
+        obj = getattr(dtypes, name, None) if dtypes is not None else None
+        if obj is not None:
+            objs.append(obj)
+            aliases.append((obj, f"numpy.dtypes.{name}"))
+    return objs, aliases
+
+
+def _load_weights_only(path: Path | str, device: str) -> Any:
     import torch
 
     try:
@@ -227,21 +250,93 @@ def safe_torch_load(path: Path | str, device: str = "cpu") -> Any:
         safe_globals = getattr(getattr(torch, "serialization", None), "safe_globals", None)
         if safe_globals is None:
             raise
-        import numpy as np
+        objs, aliases = _numpy_safe_globals()
+        for allowed in (objs + aliases, objs):  # torch < 2.5 no acepta tuplas (obj, nombre)
+            try:
+                with safe_globals(allowed):
+                    return torch.load(str(path), map_location=device, weights_only=True)
+            except TypeError:
+                continue
+            except Exception:  # noqa: BLE001
+                break
+        raise exc from None
 
-        allowed = [np.dtype, getattr(np, "float64")]
-        core = getattr(np, "_core", None) or getattr(np, "core", None)
-        scalar = getattr(getattr(core, "multiarray", None), "scalar", None)
-        if scalar is not None:
-            allowed.append(scalar)
-        dtypes = getattr(np, "dtypes", None)
-        if dtypes is not None:
-            allowed.extend(getattr(dtypes, n) for n in ("Float64DType", "Float32DType") if hasattr(dtypes, n))
-        try:
-            with safe_globals(allowed):
-                return torch.load(str(path), map_location=device, weights_only=True)
-        except Exception:  # noqa: BLE001
-            raise exc from None
+
+_WEIGHT_SUFFIXES = (".pth", ".pt", ".pth.tar", ".tar", ".ckpt", ".bin", ".pkl")
+
+
+def repair_torch_archive(path: Path | str, work_dir: Path | str) -> tuple[str, Path] | None:
+    """Arregla, en una copia temporal, checkpoints zip que ``torch.load`` rechaza.
+
+    Casos (p. ej. ``RuntimeError: Expected hasRecord("version")`` con los pesos
+    TRFE-Net+ compartidos por Baidu Pan/Google Drive):
+
+    - zip re-comprimido: ``data.pkl`` bajo una carpeta extra o sin el registro
+      ``version`` -> se reescribe con una sola carpeta raíz y ``version``;
+    - zip que envuelve un único checkpoint (``*.pth``, ``*.pt``...) -> se extrae;
+    - archivo TorchScript (``constants.pkl`` + ``code/``) -> ``("torchscript", ruta)``.
+
+    El original nunca se modifica. Devuelve ``(tipo, ruta)`` o ``None`` si no aplica.
+    """
+    import zipfile
+
+    path, work_dir = Path(path), Path(work_dir)
+    if not zipfile.is_zipfile(path):
+        return None
+    with zipfile.ZipFile(path) as zf:
+        names = [n for n in zf.namelist() if not n.endswith("/")]
+        pkl = sorted((n for n in names if n.rsplit("/", 1)[-1] == "data.pkl"), key=len)
+        if pkl:
+            prefix = pkl[0][: -len("data.pkl")]
+            members = [n for n in names if n.startswith(prefix)]
+            rel = {n: n[len(prefix):] for n in members}
+            kind = "torchscript" if "constants.pkl" in rel.values() and any(
+                r.startswith("code/") for r in rel.values()) else "state"
+            out = work_dir / "repaired.pt"
+            with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as dst:
+                for name in members:
+                    dst.writestr(f"archive/{rel[name]}", zf.read(name))
+                if "version" not in rel.values() and ".data/version" not in rel.values():
+                    dst.writestr("archive/version", "3\n")
+            return kind, out
+        inner = [n for n in names if n.lower().endswith(_WEIGHT_SUFFIXES)]
+        if len(inner) == 1:
+            out = work_dir / ("inner" + "".join(Path(inner[0]).suffixes[-2:]))
+            out.write_bytes(zf.read(inner[0]))
+            return "nested", out
+    return None
+
+
+def safe_torch_load(path: Path | str, device: str = "cpu", _depth: int = 0) -> Any:
+    """Carga pesos con ``torch.load(..., weights_only=True)``: nunca deserializa objetos arbitrarios.
+
+    - Escalares/arrays de numpy de los checkpoints upstream se permiten por nombre
+      de numpy 1.x y 2.x (funciona con numpy>=2 sin re-guardar el checkpoint).
+    - Si ``torch.load`` rechaza un zip (``Expected hasRecord("version")``, zip
+      que envuelve el ``.pth``, TorchScript), se repara una copia temporal con
+      :func:`repair_torch_archive`; un TorchScript se carga con
+      ``torch.jit.load`` y se devuelve su ``state_dict()``.
+    """
+    import tempfile
+
+    try:
+        return _load_weights_only(path, device)
+    except Exception as exc:  # noqa: BLE001
+        if _depth >= 2:
+            raise
+        with tempfile.TemporaryDirectory(prefix="medimg_weights_") as tmp:
+            fixed = repair_torch_archive(path, tmp)
+            if fixed is None:
+                raise
+            kind, fixed_path = fixed
+            try:
+                if kind == "torchscript":
+                    import torch
+
+                    return torch.jit.load(str(fixed_path), map_location=device).state_dict()
+                return safe_torch_load(fixed_path, device, _depth + 1)
+            except Exception:  # noqa: BLE001
+                raise exc from None
 
 
 # --------------------------------------------------------------------------- acquisition / study
