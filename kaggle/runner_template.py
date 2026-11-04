@@ -47,7 +47,8 @@ PIP_REQUIREMENTS = {
     # Only light deps here: RADAR's own requirements are installed by the module
     # inside Kaggle (qa/tc/radar.py), together with the weights.
     "tc_radar_findings": ["dicom2nifti", "huggingface_hub"],
-    "lung-nodule": ["monai[nibabel,itk]", "pytorch-ignite", "torchvision"],
+    # fire: CLI de `python -m monai.bundle` (no lo trae monai[nibabel,itk]; falló en el smoke test de Kaggle).
+    "lung-nodule": ["monai[nibabel,itk]", "pytorch-ignite", "torchvision", "fire"],
     "rx_chest": ["torchxrayvision"],
     "common_technical_qa": ["pydicom"],
 }

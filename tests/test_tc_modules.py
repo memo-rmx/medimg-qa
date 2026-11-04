@@ -752,3 +752,17 @@ def test_monai_adapter_metadata_passes_allowlist(tmp_path):
     res = MonaiLungNoduleAdapter(runner=runner).run(ct, tmp_path / "o", bundle_dir=tmp_path / "bundles", device="cpu")
     clean, redacted = export.export_structured(res.metadata, export.schema_for(model_id="lung-nodule"))
     assert redacted == 0 and clean["bundle"] == "lung_nodule_ct_detection"
+
+
+def test_runner_installs_fire_for_monai_bundle():
+    """El smoke test de Kaggle falló sin `fire` (CLI de `python -m monai.bundle`)."""
+    import importlib.util
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("runner_reqs_tc", root / "kaggle" / "runner_template.py")
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    assert "fire" in runner.PIP_REQUIREMENTS["lung-nodule"]
+    from medimg_kaggle.catalog import get_model
+
+    assert "fire" in get_model("lung-nodule")["pip_install"]

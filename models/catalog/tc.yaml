@@ -139,7 +139,7 @@ models:
     license_verified: "2026-11-03"
     license_flags: [none]
     approx_vram_gb: unknown
-    pip_install: "pip install 'monai[all]'"
+    pip_install: "pip install 'monai[all]' fire  # fire: CLI de monai.bundle"
     notes: >
       Fetch weights with `python -m monai.bundle download lung_nodule_ct_detection`.
       Real adapter: adapters/monai_lung_nodule.py (bundle run via subprocess,
