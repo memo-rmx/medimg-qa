@@ -55,103 +55,174 @@ models:
     pip_install: unknown
     notes: Candidate model referenced by the tc_critical QA module's pneumothorax check (chest-X-ray pathway), even though it is filed here under RX since that is the modality it actually runs on.
 
+  # --- RX P2 QA modules (rx_tubes_lines, rx_fracture, rx_bone_age, rx_cobb,
+  # rx_leg_length, rx_knee_kl, rx_ped_acetabular). Adapters:
+  # src/medimg_kaggle/adapters/rx_models.py; modules: src/medimg_kaggle/qa/rx_modules.py.
+  # Extra fields: license_source (URL backing license_weights), license_verified
+  # (how it was checked), default_enabled (informativo: desde 2026-11-04 las
+  # licencias solo se registran - qa/license_audit, license_notices en la
+  # salida - y nada se bloquea ni requiere opt-in), license_obligations
+  # (per component: weights vs code).
+  # Verification note (2026-11-03): huggingface.co and github.com were not
+  # reachable from the build sandbox; license facts below come from web-search
+  # extracts of the model cards / dataset pages and MUST be re-checked on the
+  # linked page before any commercial or clinical use.
+
   - id: rsna_bone_age
     medmlx_package: null
-    name: "RSNA Pediatric Bone Age - competition/challenge solutions"
-    modality: RX (left hand/wrist radiograph)
-    task: regression (skeletal bone age estimate)
-    upstream_repo: "unknown (2017 RSNA Pediatric Bone Age Challenge; many independent community repos, no single canonical maintained one selected)"
-    weights_source: unknown
-    license_code: unknown (per-repo)
-    license_weights: unknown
+    name: "Bone age regression - ianpan/bone-age (ConvNeXtV2-tiny 3-fold ensemble, RSNA Pediatric Bone Age data)"
+    modality: RX (left hand/wrist radiograph, pediatric)
+    task: regression (skeletal bone age in months, conditioned on sex)
+    upstream_repo: https://huggingface.co/ianpan/bone-age
+    weights_source: "https://huggingface.co/ianpan/bone-age (transformers AutoModel, trust_remote_code=True; optional crop model https://huggingface.co/ianpan/bone-age-crop, not used by default)"
+    license_code: Apache-2.0
+    license_weights: "UNCONFIRMED: a web-search extract reports model card metadata `license: apache-2.0` (card: research/demonstration use only, not approved for clinical use), but the card and the repo files were not read directly. Training data: RSNA Pediatric Bone Age Challenge 2017 dataset, with its own RSNA terms."
+    license_source: https://huggingface.co/ianpan/bone-age
+    license_verified: "NOT confirmed - web search extract only, 2026-11-03 (huggingface.co not reachable from sandbox)"
     license_flags: [custom]
+    default_enabled: true  # licencias solo informativas (2026-11-04)
+    hf_repo: ianpan/bone-age
+    # Must be filled after auditing the repo (modeling.py + config.json auto_map)
+    # at a specific commit: full 40-hex commit SHA, and sha256 of EVERY .py/.json/
+    # weight file of that snapshot. The adapter refuses to use trust_remote_code
+    # while either is empty.
+    hf_revision: null
+    artifact_sha256: {}
     approx_vram_gb: unknown
-    pip_install: unknown
-    notes: Candidate model for the rx_bone_age QA module.
+    pip_install: "pip install 'transformers<5' timm albumentations torch  # transformers 5.x rompe el modelo remoto (all_tied_weights_keys)"
+    notes: >
+      Backs rx_bone_age (BoneAgeAdapter). Requires patient sex (opts sex=, order
+      sidecar patient_sex, or DICOM PatientSex). trust_remote_code executes code
+      from the HF repo: the adapter only loads a snapshot pinned to a full commit
+      SHA whose files all match artifact_sha256, then loads it with
+      local_files_only=True and rejects cross-repo auto_map code. Card reports MAE
+      ~4.2 months on the RSNA test set using its crop + histogram matching steps,
+      which this adapter does not replicate by default.
 
   - id: tube_line_position
     medmlx_package: null
-    name: "Tube/line position detection on chest X-ray"
+    name: "Tube/line position classifier (RANZCR CLiP label contract: ETT/NGT/CVC normal-borderline-abnormal + Swan-Ganz)"
     modality: RX (frontal/portable chest X-ray)
-    task: detection/classification (ETT, CVC, NG tube tip position, malposition flags)
-    upstream_repo: unknown
-    weights_source: unknown
-    license_code: unknown
-    license_weights: unknown
-    license_flags: [custom]
+    task: multi-label classification (11 RANZCR CLiP labels -> malposition flags)
+    upstream_repo: "https://www.kaggle.com/competitions/ranzcr-clip-catheter-line-classification (label contract); candidate weights https://huggingface.co/ianpan/cxr-lines-and-tubes ; open solution code https://github.com/lRomul/ranzcr-clip"
+    weights_source: "user-supplied TorchScript checkpoint (checkpoint=...) exported from a RANZCR CLiP model, e.g. https://huggingface.co/ianpan/cxr-lines-and-tubes ; no weights are downloaded by default"
+    license_code: "MIT (ianpan/cxr-lines-and-tubes code, per model card); per-repo for other solutions"
+    license_weights: "NOT verified. Weights are trained on RANZCR CLiP Kaggle competition data (plus an NIH ChestX-ray14 subset for the presence head); Kaggle competition data is licensed for the competition / non-commercial research only. Treat as non-commercial until the model card and competition rules confirm otherwise."
+    license_source: https://huggingface.co/ianpan/cxr-lines-and-tubes
+    license_verified: "web search extract only (card snippet did not show the weights license), 2026-11-03"
+    license_flags: [non_commercial, custom]
+    default_enabled: true  # licencias solo informativas (2026-11-04)
     approx_vram_gb: unknown
-    pip_install: unknown
-    notes: Candidate model for the rx_tubes_lines QA module; no upstream selected yet.
+    pip_install: pip install torch pydicom
+    notes: >
+      Backs rx_tubes_lines (TubesLinesAdapter). Needs an explicit checkpoint;
+      weights are non-commercial (informative notice, not blocked). Checkpoint contract: input
+      (1,1,512,512) float in [0,1]; output 11 logits in RANZCR label order.
 
   - id: fracture_detection_rx
     medmlx_package: null
-    name: "Fracture detection on plain radiographs"
-    modality: RX (any skeletal radiograph)
-    task: detection (acute fracture localization)
-    upstream_repo: unknown
-    weights_source: unknown
-    license_code: unknown
-    license_weights: unknown
+    name: "YOLOv8 fracture detection on pediatric wrist radiographs (GRAZPEDWRI-DX)"
+    modality: RX (wrist radiograph; other regions out of training distribution)
+    task: object detection (fracture + 8 other GRAZPEDWRI-DX classes)
+    upstream_repo: https://github.com/ultralytics/ultralytics
+    weights_source: "https://huggingface.co/niluan1103/yolov8_fx (YOLOv8 .pt trained on GRAZPEDWRI-DX); pass weights=<file.pt> or hf_repo= + hf_filename=; never auto-downloaded"
+    license_code: AGPL-3.0 (Ultralytics inference library)
+    license_weights: "MIT per the HF model card metadata (niluan1103/yolov8_fx; web-search extract, unconfirmed). Training data GRAZPEDWRI-DX: CC BY 4.0 (Nagy et al., Sci Data 2022, https://www.nature.com/articles/s41597-022-01328-z)."
+    license_obligations:
+      weights: "MIT (niluan1103/yolov8_fx): keep the copyright and MIT permission notice with any copy or redistribution of the .pt file; no copyleft, no warranty. Verify on https://huggingface.co/niluan1103/yolov8_fx."
+      training_data: "CC BY 4.0 (GRAZPEDWRI-DX): attribute Nagy et al. 2022 when publishing results or redistributing derived data."
+      code: "AGPL-3.0 (Ultralytics, https://github.com/ultralytics/ultralytics/blob/main/LICENSE): applies to the ultralytics package, independent of the weights' MIT license. Distributing it, or offering software that uses it to users over a network (AGPL s.13), requires releasing the corresponding source of the combined work under AGPL-3.0, or obtaining an Ultralytics Enterprise license. Internal research runs on Kaggle trigger no distribution."
+    license_source: https://huggingface.co/niluan1103/yolov8_fx
+    license_verified: "web search extract of the HF model card and dataset listings, 2026-11-03"
     license_flags: [custom]
-    approx_vram_gb: unknown
-    pip_install: unknown
-    notes: Candidate model for the rx_fracture QA module; no upstream selected yet.
+    default_enabled: true  # licencias solo informativas (2026-11-04)
+    approx_vram_gb: 2
+    pip_install: pip install ultralytics pydicom
+    notes: >
+      Backs rx_fracture (FractureYoloAdapter). Trained on pediatric wrist trauma
+      only: do not trust it on adult or non-wrist radiographs. Weights must be
+      supplied explicitly and AGPL-3.0 needs review before any service
+      deployment (informative, not blocked).
 
   - id: cobb_angle_rx
     medmlx_package: null
-    name: "Cobb angle estimation (scoliosis)"
-    modality: RX (standing spine AP radiograph)
-    task: regression/landmark detection (Cobb angle)
-    upstream_repo: unknown
-    weights_source: unknown
-    license_code: unknown
-    license_weights: unknown
+    name: "Cobb angle from vertebral corner landmarks (AASCE 68-point contract)"
+    modality: RX (standing spine AP/PA radiograph)
+    task: landmark detection (17 vertebrae x 4 corners) + deterministic Cobb geometry
+    upstream_repo: "geometry implemented natively (src/medimg_kaggle/qa/rx_measurements.py); candidate landmark models: https://github.com/Ernestchenchen/CurvNet (AASCE2019/Spinal-AI2024)"
+    weights_source: "manual landmarks sidecar (<image>.landmarks.json) or user-supplied TorchScript landmark checkpoint; no public checkpoint with verified license selected"
+    license_code: "Project code (geometry); candidate model repos per-repo, not verified"
+    license_weights: "unknown - no checkpoint with a verified license; AASCE 2019 (SpineWeb dataset 16) training data is distributed for research use"
+    license_source: https://github.com/Ernestchenchen/CurvNet
+    license_verified: "not verified (github.com unreachable from sandbox), 2026-11-03"
     license_flags: [custom]
+    default_enabled: true  # licencias solo informativas (2026-11-04)
     approx_vram_gb: unknown
-    pip_install: unknown
-    notes: Candidate model for the rx_cobb QA module; no upstream selected yet.
+    pip_install: pip install pydicom  # + torch for a landmark checkpoint
+    notes: >
+      Backs rx_cobb. Works without any model when landmarks are given (manual
+      annotation QA). Corner order per vertebra: [TL, TR, BL, BR].
 
   - id: leg_length_rx
     medmlx_package: null
-    name: "Leg length discrepancy measurement"
+    name: "Leg length discrepancy from lower-limb landmarks"
     modality: RX (standing full-length lower-limb radiograph / scanogram)
-    task: landmark detection + measurement (leg length discrepancy)
-    upstream_repo: unknown
-    weights_source: unknown
-    license_code: unknown
-    license_weights: unknown
+    task: landmark detection (femoral head, knee, ankle centres per side) + measurement
+    upstream_repo: "geometry implemented natively (src/medimg_kaggle/qa/rx_measurements.py); no public pretrained model found"
+    weights_source: "manual landmarks sidecar or user-supplied TorchScript landmark checkpoint (6 channels: femoral_head_right, knee_right, ankle_right, femoral_head_left, knee_left, ankle_left)"
+    license_code: "Project code (geometry)"
+    license_weights: "n/a - no public checkpoint identified"
+    license_source: null
+    license_verified: "web search found no released weights, 2026-11-03"
     license_flags: [custom]
+    default_enabled: true  # licencias solo informativas (2026-11-04)
     approx_vram_gb: unknown
-    pip_install: unknown
-    notes: Candidate model for the rx_leg_length QA module; no upstream selected yet.
+    pip_install: pip install pydicom
+    notes: >
+      Backs rx_leg_length. mm thresholds only with a calibrated patient-plane
+      spacing: explicit pixel_spacing_mm (opts/sidecar, e.g. from a calibration
+      marker), DICOM PixelSpacing with PixelSpacingCalibrationType, or (opt-in
+      accept_estimated_magnification=True) ImagerPixelSpacing divided by
+      EstimatedRadiographicMagnificationFactor. ImagerPixelSpacing alone is at
+      the detector plane (uncorrected magnification): result is not_assessable.
 
   - id: knee_kl_rx
     medmlx_package: null
-    name: "Knee osteoarthritis Kellgren-Lawrence (KL) grading"
-    modality: RX (weight-bearing knee radiograph)
+    name: "Knee osteoarthritis Kellgren-Lawrence (KL 0-4) classifier"
+    modality: RX (weight-bearing knee radiograph, single-knee crop)
     task: classification (KL grade 0-4)
-    upstream_repo: unknown
-    weights_source: unknown
+    upstream_repo: "candidate: https://github.com/stanfordnmbl/kneenet-docker (KneeNet, Stanford)"
+    weights_source: "user-supplied TorchScript checkpoint (5 logits); KneeNet weights are distributed via its repo / Docker image (https://hub.docker.com/r/kidzik/kneenet) and need export"
     license_code: unknown
-    license_weights: unknown
+    license_weights: "unknown - repo LICENSE not verified; models of this kind are trained on OAI/MOST data released under data use agreements. Do not assume permissive."
+    license_source: https://github.com/stanfordnmbl/kneenet-docker
+    license_verified: "not verified (github.com unreachable from sandbox), 2026-11-03"
     license_flags: [custom]
+    default_enabled: true  # licencias solo informativas (2026-11-04)
     approx_vram_gb: unknown
-    pip_install: unknown
-    notes: Candidate model for the rx_knee_kl QA module; no upstream selected yet.
+    pip_install: pip install torch pydicom
+    notes: >
+      Backs rx_knee_kl (KneeKLAdapter). Checkpoint contract: input (1,1,224,224)
+      float in [0,1]; output 5 logits for KL 0..4. Flags KL >= 2.
 
   - id: ped_acetabular_rx
     medmlx_package: null
-    name: "Pediatric acetabular index measurement (hip dysplasia screening)"
+    name: "Pediatric acetabular index from AP pelvis landmarks (hip dysplasia screening)"
     modality: RX (pediatric AP pelvis radiograph)
-    task: landmark detection + measurement (acetabular index)
-    upstream_repo: unknown
-    weights_source: unknown
-    license_code: unknown
-    license_weights: unknown
+    task: landmark detection (triradiate cartilages + lateral acetabular roof edges) + measurement
+    upstream_repo: "geometry implemented natively (src/medimg_kaggle/qa/rx_measurements.py); published methods (e.g. Xu et al., Front Pediatr 2022; Jan et al., J Imaging 2023) release no weights"
+    weights_source: "manual landmarks sidecar or user-supplied TorchScript landmark checkpoint (4 channels: triradiate_right, acetabular_roof_right, triradiate_left, acetabular_roof_left)"
+    license_code: "Project code (geometry)"
+    license_weights: "n/a - no public checkpoint identified"
+    license_source: null
+    license_verified: "web search found no released weights, 2026-11-03"
     license_flags: [custom]
+    default_enabled: true  # licencias solo informativas (2026-11-04)
     approx_vram_gb: unknown
-    pip_install: unknown
-    notes: Candidate model for the rx_ped_acetabular QA module; no upstream selected yet.
+    pip_install: pip install pydicom
+    notes: >
+      Backs rx_ped_acetabular. Default flag threshold 30 degrees (configurable;
+      normal values fall with age, adjust per protocol).
 
   # --- Candidatos agregados 2026-11-03 (modo pruebas) ---
   # Campos extra: license_sources (lista de URL donde se leyeron los términos),

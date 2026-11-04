@@ -93,7 +93,9 @@ pip install -e ".[mcp]"
 6. Dentro del kernel, `runner.py` recorre `/kaggle/input/<dataset>` buscando
    archivos `*.nii.gz`/`*.nii` y carpetas DICOM, corre el adaptador del
    modelo sobre cada uno, y escribe las salidas más un `manifest.json` en
-   `/kaggle/working/outputs`.
+   `/kaggle/working/outputs`. Cada caso se identifica con un seudónimo
+   `file-<HMAC>` (también nombre de su carpeta de salida) y los errores se
+   exportan saneados, sin rutas ni traceback (ver `docs/contrato_comun.md`).
 
 ### Modelos sin adaptador real todavía
 
@@ -152,8 +154,9 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
   | `sam_med3d` | tc | TC y RM, segmentación interactiva | Apache-2.0 (LICENSE) |
   | `echoprime` | eco | ECO, modelo fundacional | Académica de Cedars-Sinai, no comercial (LICENSE) |
 - Registro de módulos: `models/modules.yaml` (prioridad P1: TC, RX tórax, QA técnico y de informes; P2: RM, MG y resto de RX; P3: ECO).
-- Implementados: `tc_organ_volumes` (TotalSegmentator + volúmenes), `rx_chest` (TorchXRayVision), `common_technical_qa` (cabeceras DICOM vs orden: modalidad, región, lateralidad, descripción de serie), `common_report_qa` (reglas sobre texto desidentificado en español: lateralidad derecho/izquierdo, hallazgos críticos sin constancia de comunicación, pregunta clínica respondida; gancho LLM desactivado por defecto).
+- Implementados: `tc_organ_volumes` (TotalSegmentator + volúmenes), `rx_chest` (TorchXRayVision), `common_technical_qa` (cabeceras DICOM de **todas** las instancias del estudio vs orden: modalidad, región, lateralidad, descripción de serie por serie; consistencia de StudyInstanceUID/modalidad; `order_compared=false` si no hay orden), `common_prior_comparison` (comparación genérica actual vs previo sobre hallazgos/mediciones estructurados en JSON: nuevo/resuelto/aumentado/disminuido/estable, tiempo de duplicación de volumen; previo vía `<caso>.prior.json`), `common_license_audit` (verificación de licencias de pesos de todo el catálogo: `license_source` con URL, registro **informativo** de `non_commercial`/`gated`/`research_only` vía `qa.license_audit`: ningún modelo se bloquea por licencia), `common_report_qa` (reglas sobre texto desidentificado en español: lateralidad derecho/izquierdo, hallazgos críticos sin constancia de comunicación, pregunta clínica respondida; gancho LLM desactivado por defecto).
 - Kaggle: `medimg-kaggle generate-job --module rx_chest --dataset usuario/ds --out jobs/x`; el runner enruta por `Modality` DICOM (CT→tc, MR→rm, CR/DX→rx, MG→mg, US→eco) y marca como `skipped` lo que no corresponde.
+- **Contrato común** de todos los módulos (identidad pseudonimizada, pseudonimización antes de exportar, registro informativo de licencias (ningún modelo se bloquea por licencia)): ver [`docs/contrato_comun.md`](docs/contrato_comun.md).
 - CLI: `medimg-kaggle list-modules`. MCP: `list_modules`, `run_qa(module, study, dry_run=True)`.
 
 | Módulo | Modalidad | Prioridad | Estado | Modelos |
@@ -173,17 +176,46 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
 | `mg_density` | mg | P2 | stub | mg_density_model |
 | `mg_mass_calc` | mg | P2 | stub | mg_mass_calc_model |
 | `mg_prior_comparison` | mg | P2 | stub | — |
-| `rx_tubes_lines` | rx | P2 | stub | tube_line_position |
-| `rx_fracture` | rx | P2 | stub | fracture_detection_rx |
-| `rx_bone_age` | rx | P2 | stub | rsna_bone_age |
-| `rx_cobb` | rx | P2 | stub | cobb_angle_rx |
-| `rx_leg_length` | rx | P2 | stub | leg_length_rx |
-| `rx_knee_kl` | rx | P2 | stub | knee_kl_rx |
-| `rx_ped_acetabular` | rx | P2 | stub | ped_acetabular_rx |
-| `common_prior_comparison` | common | P2 | stub | — |
+| `rx_tubes_lines` | rx | P2 | implemented | tube_line_position |
+| `rx_fracture` | rx | P2 | implemented | fracture_detection_rx |
+| `rx_bone_age` | rx | P2 | implemented | rsna_bone_age |
+| `rx_cobb` | rx | P2 | implemented | cobb_angle_rx |
+| `rx_leg_length` | rx | P2 | implemented | leg_length_rx |
+| `rx_knee_kl` | rx | P2 | implemented | knee_kl_rx |
+| `rx_ped_acetabular` | rx | P2 | implemented | ped_acetabular_rx |
+| `common_prior_comparison` | common | P2 | implemented | — |
+| `common_license_audit` | common | P2 | implemented | — |
 | `eco_technical_qa` | eco | P3 | stub | — |
 | `eco_thyroid_tirads` | eco | P3 | stub | thyroid_tirads_model |
 | `eco_echo_ef` | eco | P3 | stub | echonet_dynamic |
+
+### Módulos RX P2
+
+Código: `src/medimg_kaggle/adapters/rx_models.py` (carga de DICOM/PNG/`.npy`, adaptadores) y
+`src/medimg_kaggle/qa/rx_modules.py` + `qa/rx_measurements.py` (geometría determinista).
+Fuentes y licencias de pesos en `models/catalog/rx.yaml` (`license_source`, `default_enabled`).
+
+- `rx_bone_age`: `ianpan/bone-age` (licencia sin confirmar, aviso informativo). `trust_remote_code` solo con `revision=` = SHA de commit completo auditado y `artifact_sha256` de todos los archivos .py/.json/pesos (o `hf_revision`/`artifact_sha256` en el catálogo, hoy vacíos); se descarga, verifica y carga con `local_files_only=True`. Requiere sexo (`sex=`, `patient_sex` en el sidecar de orden o `PatientSex`); compara con `age_years`/`age_months` si se da.
+- `rx_fracture`: YOLOv8 con pesos GRAZPEDWRI-DX indicados explícitamente (`weights=`); solo muñeca pediátrica. Obligaciones separadas en `license_obligations`: pesos MIT (conservar aviso) vs. código Ultralytics AGPL-3.0 (copyleft, también por uso en red).
+- `rx_tubes_lines`: contrato de 11 etiquetas RANZCR CLiP; pesos **no comerciales** (aviso informativo, no bloquea) → requiere `checkpoint=`.
+- `rx_knee_kl`: clasificador KL 0-4 (checkpoint TorchScript del usuario; licencia de KneeNet sin verificar).
+- `rx_cobb`, `rx_leg_length`, `rx_ped_acetabular`: medición geométrica sobre landmarks de un sidecar `<imagen>.landmarks.json` (o `landmarks.json` dentro del directorio DICOM), de `landmarks=` o de un modelo de landmarks TorchScript (`checkpoint=`).
+
+**Licencias: solo informativas** (decisión del responsable, 2026-11-04). Ningún modelo RX se bloquea ni necesita habilitación: no hacen falta `enable_models`, `allow_non_commercial`, `allow_gated` ni las variables `MEDIMG_ENABLE_MODELS` / `MEDIMG_ALLOW_NON_COMMERCIAL` / `MEDIMG_ALLOW_GATED` (si se pasan, se ignoran; también las antiguas `enable_model`/`accept_license`). Los términos del catálogo se registran como información:
+
+| Dónde | Qué se registra |
+|---|---|
+| Salida de cada módulo/adaptador RX | `license_flags` (p. ej. `non_commercial` en `tube_line_position`) y `license_notices` (avisos de `qa/license_audit`) |
+| Log | aviso de `license_audit` cuando se cargan pesos del catálogo (`checkpoint=`, `weights=`, descarga de Hugging Face); `license_gate: on_use` en `models/modules.yaml` indica que el aviso se registra en ese punto y no para modelos que no se usan (landmarks manuales/sidecar, `model=`/`predict=` inyectados) |
+| `manifest.json` en Kaggle | `license_notices` del módulo; ningún caso queda bloqueado por licencia |
+
+Revisar la licencia de cada modelo (`license_source`, `license_obligations`) antes de cualquier uso comercial o clínico sigue siendo responsabilidad del usuario.
+
+Los resultados nunca incluyen rutas locales: el campo `weights` identifica los pesos como `<formato>:<id del catálogo>:sha256-<16 hex>` (prefijo del SHA-256 del contenido completo del archivo, leído en bloques; se eligió el contenido y no nombre+tamaño porque identifica exactamente los pesos y el costo es pequeño frente a cargarlos). `landmark_source` de un sidecar es solo `sidecar`, y los mensajes de error no incluyen rutas.
+
+Umbrales en mm (`rx_leg_length`) solo con calibración válida en el plano del paciente: `pixel_spacing_mm` explícito, `PixelSpacing` con `PixelSpacingCalibrationType`, o (opt-in `accept_estimated_magnification=True`) `ImagerPixelSpacing / EstimatedRadiographicMagnificationFactor`. `ImagerPixelSpacing` sin corrección → `assessment: not_assessable`.
+
+Ningún peso se descarga en las pruebas.
 
 ## Dictado radiológico en español (ElevenLabs Scribe)
 

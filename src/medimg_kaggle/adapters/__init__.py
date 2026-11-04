@@ -14,6 +14,10 @@ _REAL_ADAPTERS: dict[str, type[Adapter]] = {
     "totalsegmentator": TotalSegmentatorAdapter,
     "torchxrayvision": RxChestAdapter,
 }
+# RX P2 models (tubes/lines, fracture, bone age, KL, landmark measurements).
+from .rx_models import RX_ADAPTERS  # noqa: E402
+
+_REAL_ADAPTERS.update(RX_ADAPTERS)
 
 
 def get_adapter(model_id: str) -> Adapter:

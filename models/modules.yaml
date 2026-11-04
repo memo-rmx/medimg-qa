@@ -63,7 +63,7 @@ modules:
     priority: P1
     status: implemented
     models: []
-    description: DICOM header technical QA (Modality, BodyPartExamined, Laterality, SeriesDescription) vs the study order, via pydicom.
+    description: DICOM header technical QA over every instance of the study (Modality, BodyPartExamined, Laterality, SeriesDescription per series) vs the study order, via pydicom.
 
   - id: common_report_qa
     modality: common
@@ -125,58 +125,72 @@ modules:
   - id: rx_tubes_lines
     modality: rx
     priority: P2
-    status: stub
+    status: implemented
+    license_gate: on_use
     models: [tube_line_position]
     description: Tube and line position check on chest X-ray (ETT, CVC, NG tube malposition flags).
 
   - id: rx_fracture
     modality: rx
     priority: P2
-    status: stub
+    status: implemented
+    license_gate: on_use
     models: [fracture_detection_rx]
     description: Acute fracture detection on plain radiographs.
 
   - id: rx_bone_age
     modality: rx
     priority: P2
-    status: stub
+    status: implemented
+    license_gate: on_use
     models: [rsna_bone_age]
     description: Pediatric skeletal bone age estimation from a hand/wrist radiograph.
 
   - id: rx_cobb
     modality: rx
     priority: P2
-    status: stub
+    status: implemented
+    license_gate: on_use
     models: [cobb_angle_rx]
     description: Cobb angle measurement for scoliosis on a standing spine radiograph.
 
   - id: rx_leg_length
     modality: rx
     priority: P2
-    status: stub
+    status: implemented
+    license_gate: on_use
     models: [leg_length_rx]
     description: Leg length discrepancy measurement on a standing lower-limb radiograph.
 
   - id: rx_knee_kl
     modality: rx
     priority: P2
-    status: stub
+    status: implemented
+    license_gate: on_use
     models: [knee_kl_rx]
     description: Knee osteoarthritis Kellgren-Lawrence grading from a weight-bearing knee radiograph.
 
   - id: rx_ped_acetabular
     modality: rx
     priority: P2
-    status: stub
+    status: implemented
+    license_gate: on_use
     models: [ped_acetabular_rx]
     description: Pediatric acetabular index measurement for hip dysplasia screening.
 
   - id: common_prior_comparison
     modality: common
     priority: P2
-    status: stub
+    status: implemented
     models: []
-    description: Generic current-vs-prior study comparison helper shared across modalities.
+    description: Generic current-vs-prior comparison of structured findings/measurements (new/resolved/increased/decreased/stable, volume doubling time) shared across modalities.
+
+  - id: common_license_audit
+    modality: common
+    priority: P2
+    status: implemented
+    models: []
+    description: Weight-license verification of every catalog model (license_source present, non_commercial/gated/research_only recorded for information only - no model is ever blocked, hedged permissive claims) and of the modules depending on them.
 
   # --- P3 (lowest maturity) ---
   - id: eco_technical_qa

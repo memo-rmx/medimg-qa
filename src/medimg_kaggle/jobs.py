@@ -29,6 +29,9 @@ def generate_job(
     *,
     title: str | None = None,
     module_id: str | None = None,
+    allow_non_commercial: bool = False,
+    allow_gated: bool = False,
+    enable_models: list[str] | None = None,
 ) -> Path:
     """Create a self-contained Kaggle job directory for ``model_id`` over ``dataset``.
 
@@ -36,6 +39,9 @@ def generate_job(
     The job directory bundles: runner.py (customized from the template),
     kernel-metadata.json, a copy of this package, and the catalog YAML, so it
     can be pushed to Kaggle standalone.
+
+    ``allow_non_commercial``, ``allow_gated`` y ``enable_models`` se aceptan por
+    compatibilidad y no tienen efecto: las licencias son solo informativas.
     """
     entry = get_model(model_id)  # raises CatalogError if unknown
     out_dir = Path(out_dir)
