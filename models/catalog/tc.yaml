@@ -5,6 +5,11 @@
 # commercial or clinical use. license_flags: non_commercial | gated | custom
 # | none (none = permissive OSI license such as Apache-2.0/MIT/BSD with no
 # extra restriction known).
+# license_source: list of https URLs of the upstream LICENSE / model card /
+# README the weight terms were read from (contract of common_license_audit);
+# license_verified: date of that check (YYYY-MM-DD). Upstream files were read
+# through raw.githubusercontent.com; huggingface.co, kaggle.com and rsna.org
+# were not reachable from the verification environment.
 
 models:
   - id: totalsegmentator
@@ -15,7 +20,17 @@ models:
     upstream_repo: https://github.com/wasserth/TotalSegmentator
     weights_source: huggingface.co/MedMLX/totalsegmentator-mlx (MLX port); upstream weights are downloaded per task on first use by TotalSegmentator (download_pretrained_weights, cached in ~/.totalsegmentator); pre-stage them as a Kaggle dataset for offline jobs
     license_code: Apache-2.0
-    license_weights: Apache-2.0 for the standard "total" CT task; some upstream subtasks (e.g. total_mr, appendicular_bones, vertebrae body/face, heart chambers highres) require a free academic license key from the University of Basel and are excluded from the MLX port
+    license_weights: >-
+      Apache-2.0 ("openly available for any usage") for total, total_mr,
+      lung_vessels, lung_nodules, cerebral_bleed, trunk_cavities,
+      vertebrae_body and other open subtasks; license-gated (University of
+      Basel academic/commercial license) for heartchambers_highres,
+      appendicular_bones, tissue_types, coronary_arteries and others;
+      brain_aneurysm is CC BY-NC 4.0 (see notes).
+    license_source:
+      - https://github.com/wasserth/TotalSegmentator/blob/master/README.md#subtasks
+      - https://github.com/wasserth/TotalSegmentator/blob/master/LICENSE
+    license_verified: "2026-11-03"
     license_flags: [custom]
     approx_vram_gb: unknown
     pip_install: pip install TotalSegmentator
@@ -24,7 +39,16 @@ models:
       "total" task (117 classes, Dataset291-298). On Kaggle, run the real
       `totalsegmentator` Python API directly (see adapters/totalsegmentator.py).
       Accepts NIfTI or DICOM; `--fast`/`--fastest` map to 3mm/6mm models.
-      Used by the tc_organ_volumes QA module (per-label volumes via nibabel).
+      Used by the tc_organ_volumes QA module (per-label volumes via nibabel)
+      and, with Apache-2.0 subtasks only by default, by tc_lung_nodules
+      (lung_nodules), tc_critical (total, cerebral_bleed, trunk_cavities,
+      lung_vessels), tc_cac (total heart/aorta/bones) and tc_bmd (total
+      vertebrae). The coronary_arteries task (upstream academic/commercial
+      license, informational here) is used by tc_cac with region="coronary";
+      upstream requires a license_number to download its weights.
+      Gated subtasks also include brain_structures, face and aortic_sinuses.
+      Upstream marks several open subtasks (*) as trained on small datasets /
+      less robust.
 
   - id: nnunet
     medmlx_package: nnunet-mlx
@@ -102,16 +126,27 @@ models:
     modality: CT (chest)
     task: detection (lung nodule candidates, 3D)
     upstream_repo: https://github.com/Project-MONAI/MONAI
-    weights_source: huggingface.co/MedMLX/retinanet-lung-nodule-mlx; upstream weights via MONAI Model Zoo "lung_nodule_ct_detection" bundle
+    weights_source: huggingface.co/MedMLX/retinanet-lung-nodule-mlx (MLX port); upstream MONAI Model Zoo "lung_nodule_ct_detection" bundle (v0.6.x, weights hosted on Hugging Face, fetched by `python -m monai.bundle download lung_nodule_ct_detection`)
     license_code: Apache-2.0
-    license_weights: Apache-2.0 (confirm bundle metadata.json)
+    license_weights: >-
+      Apache-2.0 (bundle LICENSE file and README "License" section, Copyright
+      MONAI Consortium). Trained on LUNA16, derived from LIDC-IDRI (TCIA,
+      CC BY 3.0); dataset attribution applies.
+    license_source:
+      - https://github.com/Project-MONAI/model-zoo/blob/dev/models/lung_nodule_ct_detection/LICENSE
+      - https://github.com/Project-MONAI/model-zoo/blob/dev/models/lung_nodule_ct_detection/docs/README.md
+      - https://github.com/Project-MONAI/model-zoo/blob/dev/models/lung_nodule_ct_detection/configs/metadata.json
+    license_verified: "2026-11-03"
     license_flags: [none]
     approx_vram_gb: unknown
-    pip_install: "pip install 'monai[all]'"
+    pip_install: "pip install 'monai[all]' fire  # fire: CLI de monai.bundle"
     notes: >
       Fetch weights with `python -m monai.bundle download lung_nodule_ct_detection`.
-      Candidate model for the tc_lung_nodules QA module (detection + follow-up
-      size comparison against a prior study).
+      Real adapter: adapters/monai_lung_nodule.py (bundle run via subprocess,
+      whether_raw_luna16=True so the bundle resamples to 0.703x0.703x1.25 mm;
+      output boxes cccwhd in world RAS mm). Optional backend="monai" of the
+      tc_lung_nodules module; the default backend is the TotalSegmentator
+      lung_nodules subtask (Apache-2.0). Needs >=16 GB GPU per the bundle README.
 
   - id: mlx-segment-ct
     medmlx_package: mlx-segment-ct
@@ -196,14 +231,24 @@ models:
     upstream_repo: "unknown (many independent solutions from the 2019 RSNA Kaggle competition; no single canonical maintained repo)"
     weights_source: unknown
     license_code: unknown (per-repo; Kaggle competition solutions are typically published under whatever license the author chose, often none declared)
-    license_weights: unknown
+    license_weights: >-
+      unknown - none of the checked solution repositories has a LICENSE file in
+      its root (no license = all rights reserved) and none states weight terms;
+      the RSNA ICH competition data has its own data-use terms (not read: the
+      Kaggle/RSNA pages were not reachable from the verification environment).
     license_flags: [custom]
     approx_vram_gb: unknown
     pip_install: unknown
+    license_source:
+      - https://github.com/appian42/kaggle-rsna-intracranial-hemorrhage
+      - https://github.com/darraghdog/rsna
+      - https://github.com/wdddddd/RSNA2019_Intracranial-Hemorrhage-Detection
+    license_verified: "2026-11-03"
     notes: >
-      Candidate model for the tc_critical QA module. No vetted, maintained
-      upstream has been selected yet; verify license and validation evidence
-      per candidate repo before integrating.
+      NOT used by default. tc_critical's ICH flag uses the Apache-2.0
+      TotalSegmentator cerebral_bleed subtask instead (intraparenchymal
+      hemorrhage only). A competition model could be plugged in later only
+      after its code AND weight license plus the RSNA data terms are cleared.
 
   - id: rsna_pe
     medmlx_package: null
@@ -213,46 +258,100 @@ models:
     upstream_repo: "unknown (2020 RSNA-STR Kaggle competition; no single canonical maintained repo)"
     weights_source: unknown
     license_code: unknown (per-repo)
-    license_weights: unknown
+    license_weights: >-
+      unknown - no official 1st-place repository was found; the checked
+      yuval6957/RSNA2020_final solution ships a GPL-3.0 LICENSE covering code
+      only, with no weight terms; the RSNA-STR PE competition data has its own
+      data-use terms (not read: Kaggle/RSNA pages unreachable from the
+      verification environment).
     license_flags: [custom]
     approx_vram_gb: unknown
     pip_install: unknown
-    notes: Candidate model for the tc_critical QA module; same licensing caveats as rsna_ich.
+    license_source:
+      - https://github.com/yuval6957/RSNA2020_final/blob/master/LICENSE
+    license_verified: "2026-11-03"
+    notes: >
+      NOT used by default; same licensing caveats as rsna_ich. tc_critical's
+      PE flag is a transparent HU heuristic (low-attenuation filling defects
+      inside opacified TotalSegmentator lung_vessels arteries, CTPA only).
 
   - id: coronary_calcium
     medmlx_package: null
     name: "Coronary artery calcium (CAC) scoring"
     modality: CT (non-contrast cardiac-gated or chest CT)
     task: segmentation/scoring (coronary artery calcium, Agatston-like score)
-    upstream_repo: "candidate: https://github.com/wasserth/TotalSegmentator (coronary_arteries sub-task)"
-    weights_source: "TotalSegmentator coronary_arteries task weights require a free academic license key from the University of Basel (same gate as total_mr/appendicular_bones, see the totalsegmentator entry); no CAC-scoring-specific upstream identified"
-    license_code: unknown
-    license_weights: unknown
+    upstream_repo: https://github.com/wasserth/TotalSegmentator (segmentation only; Agatston scoring implemented in this repo, src/medimg_kaggle/qa/tc/cac.py)
+    weights_source: "default: TotalSegmentator total task (heart, aorta, bones; Apache-2.0). Optional: coronary_arteries subtask, license-gated (free non-commercial academic license or paid commercial license from the University of Basel)"
+    license_code: Apache-2.0 (TotalSegmentator code; scoring code is part of this repo)
+    license_weights: "total task Apache-2.0; coronary_arteries task requires a TotalSegmentator license (non-commercial academic license free; commercial license on request)"
+    license_source:
+      - https://github.com/wasserth/TotalSegmentator/blob/master/README.md#subtasks
+      - https://github.com/wasserth/TotalSegmentator/blob/master/LICENSE
+    license_verified: "2026-11-03"
     license_flags: [custom, gated]
     approx_vram_gb: unknown
-    pip_install: unknown
+    pip_install: pip install TotalSegmentator scipy
     notes: >
-      Unverified candidate for the tc_cac QA module. TotalSegmentator can
-      segment coronary arteries but that sub-task is license-gated and does
-      not by itself compute a calcium score; an Agatston-scoring step would
-      still need to be written or sourced separately.
+      Used by tc_cac. Default region = dilated heart minus aorta/bones from the
+      open total task (a proxy that also counts valve/annular calcium). The
+      coronary_arteries region is used with region="coronary" and
+      license_number=... (license terms informational only; the key is a
+      technical upstream requirement to download the weights).
+      Agatston: HU>=130, area>=1 mm2, weights 1-4 by peak HU, scaled by
+      slice_mm/3; contrast-enhanced scans are reported not_assessable.
 
   - id: opportunistic_bmd
     medmlx_package: null
     name: "Opportunistic bone mineral density (BMD) estimation from CT"
     modality: CT (any CT including the lumbar spine/femur in the field of view)
     task: regression (vertebral/femoral Hounsfield-unit-derived BMD proxy, osteoporosis risk flag)
-    upstream_repo: unknown
-    weights_source: unknown
-    license_code: unknown
-    license_weights: unknown
-    license_flags: [custom]
+    upstream_repo: https://github.com/wasserth/TotalSegmentator (vertebra segmentation, total task); HU rule implemented in this repo (src/medimg_kaggle/qa/tc/bmd.py)
+    weights_source: TotalSegmentator total task weights (downloaded on first use)
+    license_code: Apache-2.0 (TotalSegmentator code; HU rule is part of this repo)
+    license_weights: Apache-2.0 (TotalSegmentator total task)
+    license_source:
+      - https://github.com/wasserth/TotalSegmentator/blob/master/README.md#subtasks
+      - https://github.com/wasserth/TotalSegmentator/blob/master/LICENSE
+    license_verified: "2026-11-03"
+    license_flags: [none]
     approx_vram_gb: unknown
-    pip_install: unknown
+    pip_install: pip install TotalSegmentator scipy
     notes: >
-      Research area with several published approaches (HU-based proxies,
-      learned regressors) but no single vetted maintained upstream
-      identified yet; candidate for the tc_bmd QA module.
+      Used by tc_bmd. Mean trabecular HU of L1 (fallback T12/L2): vertebra mask
+      eroded 3 mm, anterior half (vertebral body). Cut-offs from Pickhardt et
+      al., Ann Intern Med 2013;158:588-595 (<=110 HU osteoporosis likely,
+      <=160 HU low BMD possible). Screening aid only, not a DXA substitute;
+      learned BMD regressors were not adopted (no vetted permissive upstream).
+
+  - id: radar
+    medmlx_package: null
+    name: "RADAR (Alibaba DAMO Academy) - VLM generalista para TC abdominal con contraste"
+    modality: TC (abdomen, con contraste)
+    task: puntuación de 146 hallazgos en 18 órganos (visión-lenguaje, 3D)
+    upstream_repo: https://github.com/alibaba-damo-academy/damo-radar
+    weights_source: "huggingface.co/radar-generalist/RADAR (repo que usa download_scripts/download_checkpoints.py upstream; el pedido citaba huggingface.co/Alibaba-DAMO-Academy/RADAR). Se descargan SOLO dentro de Kaggle."
+    license_code: CC BY-NC-SA 4.0
+    license_weights: "CC BY-NC-SA 4.0, solo investigación (README upstream: 'intended for research purposes only'). No apto para uso clínico. Tarjeta de HF no leída (huggingface.co no accesible desde la sesión)."
+    license_source:
+      - https://github.com/alibaba-damo-academy/damo-radar/blob/0dbf0ece209b77d722588e5e7943014d3db48f7f/LICENSE
+      - https://github.com/alibaba-damo-academy/damo-radar/blob/0dbf0ece209b77d722588e5e7943014d3db48f7f/README.md
+      - https://huggingface.co/Alibaba-DAMO-Academy/RADAR
+    license_verified: "2026-11-04"
+    license_flags: [non_commercial]
+    default_enabled: true  # licencias solo informativas (2026-11-04)
+    research_only: true
+    approx_vram_gb: unknown
+    pip_install: "pip install -r requirements.txt (del repo upstream; transformers==4.25, timm==0.4.12, monai, SimpleITK)"
+    notes: >
+      Usado por tc_radar_findings (src/medimg_kaggle/qa/tc/radar.py). Habilitado
+      por defecto: la licencia (no comercial, solo investigación) es informativa
+      y se reporta en license_notices; no se bloquea.
+      En Kaggle el módulo clona upstream en el commit 0dbf0ec, instala sus
+      requirements y descarga checkpoint_radar_pretrain.pth y bert-base-chinese
+      en /kaggle/working; nunca en el repo ni localmente. Upstream carga el
+      checkpoint con torch.load(weights_only=False) (pickle): solo usar pesos
+      del repo oficial. Upstream recomienda GPU A100/H20; en una T4 de Kaggle
+      puede no caber. Paper: Science 2026, doi:10.1126/science.aec6129.
 
   # --- Candidatos agregados 2026-11-03 (modo pruebas) ---
   # Campos extra: license_sources (lista de URL donde se leyeron los términos),

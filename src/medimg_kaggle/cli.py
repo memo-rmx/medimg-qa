@@ -33,7 +33,11 @@ def _cmd_generate_job(args: argparse.Namespace) -> int:
         model = models[0] if models else "totalsegmentator"
     if not model:
         raise SystemExit("generate-job needs --model or --module")
-    out_dir = generate_job(model, args.dataset, args.out, title=args.title, module_id=args.module)
+    out_dir = generate_job(
+        model, args.dataset, args.out, title=args.title, module_id=args.module,
+        allow_non_commercial=args.allow_non_commercial, allow_gated=args.allow_gated,
+        enable_models=args.enable_model,
+    )
     print(f"generated job at {out_dir}")
     return 0
 
@@ -65,6 +69,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--dataset", required=True, help="Kaggle dataset slug, e.g. user/dataset")
     p_gen.add_argument("--out", required=True, help="job output directory, e.g. jobs/my-job")
     p_gen.add_argument("--title", default=None, help="Kaggle kernel title")
+    p_gen.add_argument("--allow-non-commercial", action="store_true",
+                       help="sin efecto (las licencias son solo informativas); se acepta por compatibilidad")
+    p_gen.add_argument("--allow-gated", action="store_true",
+                       help="sin efecto (las licencias son solo informativas); se acepta por compatibilidad")
+    p_gen.add_argument("--enable-model", action="append", default=[],
+                       help="sin efecto (todos los modelos están habilitados); se acepta por compatibilidad")
     p_gen.set_defaults(func=_cmd_generate_job)
 
     p_push = sub.add_parser("push-job", help="push a generated job directory to Kaggle")

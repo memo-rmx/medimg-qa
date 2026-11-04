@@ -93,7 +93,9 @@ pip install -e ".[mcp]"
 6. Dentro del kernel, `runner.py` recorre `/kaggle/input/<dataset>` buscando
    archivos `*.nii.gz`/`*.nii` y carpetas DICOM, corre el adaptador del
    modelo sobre cada uno, y escribe las salidas más un `manifest.json` en
-   `/kaggle/working/outputs`.
+   `/kaggle/working/outputs`. Cada caso se identifica con un seudónimo
+   `file-<HMAC>` (también nombre de su carpeta de salida) y los errores se
+   exportan saneados, sin rutas ni traceback (ver `docs/contrato_comun.md`).
 
 ### Modelos sin adaptador real todavía
 
@@ -152,17 +154,26 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
   | `sam_med3d` | tc | TC y RM, segmentación interactiva | Apache-2.0 (LICENSE) |
   | `echoprime` | eco | ECO, modelo fundacional | Académica de Cedars-Sinai, no comercial (LICENSE) |
 - Registro de módulos: `models/modules.yaml` (prioridad P1: TC, RX tórax, QA técnico y de informes; P2: RM, MG y resto de RX; P3: ECO).
-- Implementados: `tc_organ_volumes` (TotalSegmentator + volúmenes), `rx_chest` (TorchXRayVision), `common_technical_qa` (cabeceras DICOM vs orden: modalidad, región, lateralidad, descripción de serie), `common_report_qa` (reglas sobre texto desidentificado en español: lateralidad derecho/izquierdo, hallazgos críticos sin constancia de comunicación, pregunta clínica respondida; gancho LLM desactivado por defecto).
+- Implementados: `tc_organ_volumes` (TotalSegmentator + volúmenes), `rx_chest` (TorchXRayVision), `common_technical_qa` (cabeceras DICOM de **todas** las instancias del estudio vs orden: modalidad, región, lateralidad, descripción de serie por serie; consistencia de StudyInstanceUID/modalidad; `order_compared=false` si no hay orden), `common_prior_comparison` (comparación genérica actual vs previo sobre hallazgos/mediciones estructurados en JSON: nuevo/resuelto/aumentado/disminuido/estable, tiempo de duplicación de volumen; previo vía `<caso>.prior.json`), `common_license_audit` (verificación de licencias de pesos de todo el catálogo: `license_source` con URL, registro **informativo** de `non_commercial`/`gated`/`research_only` vía `qa.license_audit`: ningún modelo se bloquea por licencia), `common_report_qa` (reglas sobre texto desidentificado en español: lateralidad derecho/izquierdo, hallazgos críticos sin constancia de comunicación, pregunta clínica respondida; gancho LLM desactivado por defecto).
+- TC (`src/medimg_kaggle/qa/tc/`, `pip install -e ".[tc]"`): `tc_lung_nodules` (TotalSegmentator `lung_nodules` o bundle MONAI `lung_nodule_ct_detection`; seguimiento vs. estudio previo con `prior_nodules`/`prior_path`, crecimiento y tiempo de duplicación; solo se calcula si actual y previo traen un bloque `identity` seudonimizado (`patient_pseudo_id`/`study_pseudo_id`, opciones `identity` y `prior_identity`) del mismo paciente y de estudios distintos; si falta un id, los pacientes difieren, es el mismo estudio o un id es un UID DICOM en claro, `follow_up.status` es `rejected` (regla de `contract.check_same_subject`). Los mensajes de error y los `reason` no incluyen rutas ni nombres de archivo), `tc_critical` (hemorragia intraparenquimatosa con `cerebral_bleed`; neumotórax y TEP por heurísticas de UH sobre máscaras TotalSegmentator, **no validadas**), `tc_cac` (Agatston sobre TC sin contraste; región cardíaca aproximada por defecto, `coronary_arteries` con `region="coronary"` y `license_number`: la licencia es informativa, pero TotalSegmentator exige la clave para descargar esos pesos; sin ella, error claro sin rutas), `tc_bmd` (UH trabecular de L1, umbrales de Pickhardt 2013). Por defecto solo se usan subtareas Apache-2.0 de TotalSegmentator. Los cuatro módulos TC y el adaptador MONAI (`lung-nodule`) declaran su esquema en `qa/export.py` (`MODULE_SCHEMAS`/`ADAPTER_SCHEMAS`).
+- **RADAR** (`tc_radar_findings`, `src/medimg_kaggle/qa/tc/radar.py`): modelo visión-lenguaje de Alibaba DAMO Academy ([código](https://github.com/alibaba-damo-academy/damo-radar), [pesos](https://huggingface.co/Alibaba-DAMO-Academy/RADAR); *Science* 2026, doi:10.1126/science.aec6129) que puntúa **146 hallazgos en 18 órganos** de un **TC abdominal con contraste**.
+  - **No apto para uso clínico.** Licencia CC BY-NC-SA 4.0, solo investigación y uso no comercial. El catálogo lo marca `non_commercial`, `default_enabled: false` y `research_only: true`; `common_license_audit` muestra el aviso "no apto para uso clínico".
+  - **Habilitado por defecto (licencia solo informativa):** corre sin `MEDIMG_ENABLE_MODELS` ni `MEDIMG_ALLOW_NON_COMMERCIAL`; las antiguas opciones de opt-in se aceptan y se ignoran. La licencia (CC BY-NC-SA 4.0, no comercial, solo investigación) se registra en el log y en `license_notices` de la salida; `research_only: true` y `clinical_use_warning` ("No apto para uso clínico") se mantienen como información.
+  - **Pesos solo en Kaggle:** fuera de un kernel de Kaggle el backend se niega a correr. En Kaggle clona el código upstream en el commit `0dbf0ec`, instala sus `requirements.txt` y descarga `checkpoint_radar_pretrain.pth` y `bert-base-chinese` en `/kaggle/working/radar`. Nada se guarda en el repositorio ni en la máquina local. El repo de Hugging Face por defecto es `radar-generalist/RADAR`, el que usa el script de descarga upstream; se cambia con `MEDIMG_RADAR_HF_REPO` (p. ej. `Alibaba-DAMO-Academy/RADAR`) y `MEDIMG_RADAR_HF_REVISION`.
+  - **Salida:** `findings` (id `<órgano>.<hallazgo>`, órgano, etiqueta, `score` sin calibrar, `flagged` si `score >= threshold`, por defecto 0,5), resumen por órgano (`assessed`: RADAR solo puntúa órganos completos en el campo de visión), `weights` como hash `radar:sha256-…` (sin rutas), `license_notices`, `clinical_use_warning` y `requires_radiologist_review: true`. Pasa por el esquema `tc_radar_findings` de `qa/export.py`: ids, órganos y etiquetas solo del vocabulario fijo (`qa/tc/radar_vocab.py`).
+  - **Limitaciones:** las puntuaciones no son fiables en TC sin contraste o de otra región. Upstream recomienda GPU A100/H20 (en una T4 puede no caber) y carga el checkpoint con `torch.load(weights_only=False)`, así que usa solo pesos del repo oficial.
 - Kaggle: `medimg-kaggle generate-job --module rx_chest --dataset usuario/ds --out jobs/x`; el runner enruta por `Modality` DICOM (CT→tc, MR→rm, CR/DX→rx, MG→mg, US→eco) y marca como `skipped` lo que no corresponde.
+- **Contrato común** de todos los módulos (identidad pseudonimizada, pseudonimización antes de exportar, registro informativo de licencias (ningún modelo se bloquea por licencia)): ver [`docs/contrato_comun.md`](docs/contrato_comun.md).
 - CLI: `medimg-kaggle list-modules`. MCP: `list_modules`, `run_qa(module, study, dry_run=True)`.
 
 | Módulo | Modalidad | Prioridad | Estado | Modelos |
 |---|---|---|---|---|
 | `tc_organ_volumes` | tc | P1 | implemented | totalsegmentator |
-| `tc_lung_nodules` | tc | P1 | stub | lung-nodule |
-| `tc_critical` | tc | P1 | stub | rsna_ich, rsna_pe, rsna_pneumothorax |
-| `tc_cac` | tc | P1 | stub | coronary_calcium |
-| `tc_bmd` | tc | P1 | stub | opportunistic_bmd |
+| `tc_lung_nodules` | tc | P1 | implemented | totalsegmentator, lung-nodule |
+| `tc_critical` | tc | P1 | implemented | totalsegmentator |
+| `tc_cac` | tc | P1 | implemented | totalsegmentator (opcional: coronary_calcium, requiere `license_number` de upstream) |
+| `tc_bmd` | tc | P1 | implemented | totalsegmentator, opportunistic_bmd |
+| `tc_radar_findings` | tc | P2 | implemented | radar (CC BY-NC-SA 4.0, licencia informativa, **no apto para uso clínico**) |
 | `rx_chest` | rx | P1 | implemented | torchxrayvision |
 | `common_technical_qa` | common | P1 | implemented | — |
 | `common_report_qa` | common | P1 | implemented | — |
@@ -180,7 +191,8 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
 | `rx_leg_length` | rx | P2 | stub | leg_length_rx |
 | `rx_knee_kl` | rx | P2 | stub | knee_kl_rx |
 | `rx_ped_acetabular` | rx | P2 | stub | ped_acetabular_rx |
-| `common_prior_comparison` | common | P2 | stub | — |
+| `common_prior_comparison` | common | P2 | implemented | — |
+| `common_license_audit` | common | P2 | implemented | — |
 | `eco_technical_qa` | eco | P3 | stub | — |
 | `eco_thyroid_tirads` | eco | P3 | stub | thyroid_tirads_model |
 | `eco_echo_ef` | eco | P3 | stub | echonet_dynamic |

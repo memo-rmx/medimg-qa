@@ -12,6 +12,8 @@
 #   status: implemented | stub
 #   models: list of models/catalog/*.yaml ids this module uses (empty list
 #           for rule-based modules that need no learned model)
+#   optional_models: (optional) catalog ids used only on explicit opt-in,
+#           e.g. license-gated weights; not needed for the default run
 #   description: one-line summary of what the module checks/produces
 
 modules:
@@ -26,30 +28,44 @@ modules:
   - id: tc_lung_nodules
     modality: tc
     priority: P1
-    status: stub
-    models: [lung-nodule]
-    description: Lung nodule detection on chest CT with size follow-up comparison against a prior study.
+    status: implemented
+    models: [totalsegmentator, lung-nodule]
+    description: Lung nodule detection on chest CT (TotalSegmentator lung_nodules by default, optional MONAI RetinaNet bundle) with size/VDT follow-up vs a prior study (only for the same patient_pseudo_id and a different study_pseudo_id; otherwise follow_up is rejected).
 
   - id: tc_critical
     modality: tc
     priority: P1
-    status: stub
-    models: [rsna_ich, rsna_pe, rsna_pneumothorax]
-    description: Critical/urgent findings triage on CT (intracranial hemorrhage, pulmonary embolism, pneumothorax).
+    status: implemented
+    models: [totalsegmentator]
+    description: Critical findings triage on CT - intraparenchymal hemorrhage (TotalSegmentator cerebral_bleed), pneumothorax and PE (HU heuristics on TotalSegmentator masks). RSNA competition models (rsna_ich, rsna_pe, rsna_pneumothorax) are not used (unclear licenses).
 
   - id: tc_cac
     modality: tc
     priority: P1
-    status: stub
-    models: [coronary_calcium]
-    description: Coronary artery calcium segmentation and Agatston-like scoring from CT.
+    status: implemented
+    models: [totalsegmentator]
+    # Optional, with region="coronary": TotalSegmentator coronary_arteries (license terms are
+    # informational; upstream needs a license_number to download its weights):
+    optional_models: [coronary_calcium]
+    description: Agatston-like coronary artery calcium score on non-contrast CT (heart-region proxy by default; coronary_arteries task with region="coronary" and an upstream license_number).
 
   - id: tc_bmd
     modality: tc
     priority: P1
-    status: stub
-    models: [opportunistic_bmd]
-    description: Opportunistic bone mineral density estimation from routine CT (osteoporosis risk flag).
+    status: implemented
+    models: [totalsegmentator, opportunistic_bmd]
+    description: Opportunistic BMD flag from L1 trabecular HU on routine CT (Pickhardt 2013 cut-offs).
+
+  - id: tc_radar_findings
+    modality: tc
+    priority: P2
+    status: implemented
+    models: [radar]
+    # Licencias solo informativas (2026-11-04): el módulo registra él mismo los
+    # avisos de licencia de RADAR (non_commercial, research_only) al usarlo y
+    # los devuelve en license_notices; nunca bloquea.
+    license_gate: on_use
+    description: "RESEARCH ONLY, NOT FOR CLINICAL USE. RADAR (Alibaba DAMO, CC BY-NC-SA 4.0) vision-language model on contrast-enhanced abdominal CT - uncalibrated scores for 146 findings in 18 organs. Enabled by default (license terms are informational only, reported in license_notices); weights are downloaded only inside Kaggle."
 
   - id: rx_chest
     modality: rx
@@ -63,7 +79,7 @@ modules:
     priority: P1
     status: implemented
     models: []
-    description: DICOM header technical QA (Modality, BodyPartExamined, Laterality, SeriesDescription) vs the study order, via pydicom.
+    description: DICOM header technical QA over every instance of the study (Modality, BodyPartExamined, Laterality, SeriesDescription per series) vs the study order, via pydicom.
 
   - id: common_report_qa
     modality: common
@@ -174,9 +190,16 @@ modules:
   - id: common_prior_comparison
     modality: common
     priority: P2
-    status: stub
+    status: implemented
     models: []
-    description: Generic current-vs-prior study comparison helper shared across modalities.
+    description: Generic current-vs-prior comparison of structured findings/measurements (new/resolved/increased/decreased/stable, volume doubling time) shared across modalities.
+
+  - id: common_license_audit
+    modality: common
+    priority: P2
+    status: implemented
+    models: []
+    description: Weight-license verification of every catalog model (license_source present, non_commercial/gated/research_only recorded for information only - no model is ever blocked, hedged permissive claims) and of the modules depending on them.
 
   # --- P3 (lowest maturity) ---
   - id: eco_technical_qa
