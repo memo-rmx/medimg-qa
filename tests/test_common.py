@@ -177,27 +177,33 @@ def test_technical_qa_without_order_reports_consistency(tmp_path):
 def test_classify_and_hedged_permissive_claim():
     ok = license_audit.classify({"id": "a", "license_flags": ["none"], "license_weights": "Apache-2.0",
                                  "license_source": ["https://example.org/LICENSE"], "license_verified": "2026-01-01"})
-    assert ok["status"] == "permissive" and ok["verified"] and ok["issues"] == []
+    assert ok["status"] == "permissive" and ok["verified"] and ok["issues"] == [] and ok["license_notices"] == []
     hedged = license_audit.classify({"id": "b", "license_flags": ["none"], "license_weights": "Apache-2.0 (confirm bundle)"})
     assert not hedged["verified"]
     assert any("hedged" in i for i in hedged["issues"])
     nc = license_audit.classify({"id": "c", "license_flags": ["custom", "non_commercial"], "license_weights": "x"})
-    assert nc["status"] == "restricted" and nc["enabled_by_default"] is False
+    # Registro informativo: restringido, pero habilitado por defecto.
+    assert nc["status"] == "restricted" and nc["enabled_by_default"] is True
+    assert any(n.startswith("non_commercial") for n in nc["license_notices"])
     unk = license_audit.classify({"id": "d", "license_flags": ["custom"], "license_weights": "unknown"})
     assert unk["status"] == "review" and "weight terms unknown" in unk["issues"]
 
 
-def test_ensure_model_allowed_blocks_restricted_by_default(monkeypatch):
-    monkeypatch.delenv("MEDIMG_ALLOW_NON_COMMERCIAL", raising=False)
-    monkeypatch.delenv("MEDIMG_ALLOW_GATED", raising=False)
-    with pytest.raises(license_audit.LicenseError, match="non_commercial"):
-        license_audit.ensure_model_allowed("mlx-generate-ctmr")
-    with pytest.raises(license_audit.LicenseError, match="gated"):
-        license_audit.ensure_model_allowed("medgemma")
-    assert license_audit.ensure_model_allowed("medgemma", allow_gated=True)["status"] == "restricted"
-    monkeypatch.setenv("MEDIMG_ALLOW_NON_COMMERCIAL", "1")
-    assert license_audit.ensure_model_allowed("biomedparse")["id"] == "biomedparse"
+def test_ensure_model_allowed_never_blocks(monkeypatch, caplog):
+    for var in ("MEDIMG_ALLOW_NON_COMMERCIAL", "MEDIMG_ALLOW_GATED", "MEDIMG_ENABLE_MODELS"):
+        monkeypatch.delenv(var, raising=False)
+    with caplog.at_level("WARNING"):
+        nc = license_audit.ensure_model_allowed("mlx-generate-ctmr")  # non_commercial
+    assert nc["status"] == "restricted" and nc["enabled_by_default"] is True
+    assert any(n.startswith("non_commercial") for n in nc["license_notices"])
+    assert "informativo" in caplog.text
+    gated = license_audit.ensure_model_allowed("medgemma")  # gated
+    assert any(n.startswith("gated") for n in gated["license_notices"])
+    # Las opciones antiguas se aceptan y no cambian nada.
+    assert license_audit.ensure_model_allowed("medgemma", allow_gated=False, enable_models=[])["id"] == "medgemma"
     assert license_audit.ensure_model_allowed("mlxradiomics")["status"] == "permissive"
+    # Un id fuera del catálogo tampoco hace fallar la ejecución.
+    assert license_audit.ensure_model_allowed("no_such_model")["enabled_by_default"] is True
 
 
 def test_license_audit_whole_catalog():
@@ -344,45 +350,43 @@ def _write_registry(tmp_path, monkeypatch, models, module_models):
     return cat
 
 
-def test_default_enabled_false_blocks_even_custom(tmp_path, monkeypatch):
+def test_default_enabled_false_is_informative_only(tmp_path, monkeypatch):
     cat = _write_registry(tmp_path, monkeypatch, [
         {"id": "custom_off", "license_flags": ["custom"], "default_enabled": False},
         {"id": "nc_on", "license_flags": ["non_commercial"], "default_enabled": True},
         {"id": "custom_on", "license_flags": ["custom"]},
     ], ["custom_off"])
-    info = license_audit.classify({"id": "custom_off", "license_flags": ["custom"], "default_enabled": False})
-    assert info["enabled_by_default"] is False and info["status"] == "review"
-    with pytest.raises(license_audit.LicenseError, match="default_enabled"):
-        license_audit.ensure_model_allowed("custom_off", catalog_path=cat)
-    assert license_audit.ensure_model_allowed("custom_off", enable_models=["custom_off"], catalog_path=cat)
-    monkeypatch.setenv("MEDIMG_ENABLE_MODELS", "other, custom_off")
-    assert license_audit.ensure_model_allowed("custom_off", catalog_path=cat)
-    # default_enabled: true never lifts a non_commercial block.
-    with pytest.raises(license_audit.LicenseError, match="non_commercial"):
-        license_audit.ensure_model_allowed("nc_on", catalog_path=cat)
-    assert license_audit.ensure_model_allowed("custom_on", catalog_path=cat)["default_enabled"] is True
+    monkeypatch.delenv("MEDIMG_ENABLE_MODELS", raising=False)
+    info = license_audit.ensure_model_allowed("custom_off", catalog_path=cat)
+    assert info["default_enabled"] is False and info["enabled_by_default"] is True
+    assert "default_enabled: false en el catálogo (informativo)" in info["license_notices"]
+    assert license_audit.ensure_model_allowed("nc_on", catalog_path=cat)["enabled_by_default"] is True
+    assert license_audit.ensure_model_allowed("custom_on", catalog_path=cat)["license_notices"] == []
 
 
-def test_run_module_enforces_license_gate(tmp_path, monkeypatch):
+def test_run_module_never_blocks_and_drops_old_opt_ins(tmp_path, monkeypatch):
     _write_registry(tmp_path, monkeypatch, [
         {"id": "custom_off", "license_flags": ["custom"], "default_enabled": False}], ["custom_off"])
     cur = tmp_path / "c.json"
     cur.write_text(json.dumps(CURRENT), encoding="utf-8")
-    with pytest.raises(license_audit.LicenseError):
-        run_module("common_prior_comparison", cur, prior=PRIOR)
-    # Explicit opt-in lets it run, and the opt-in kwargs are not forwarded to the module.
-    r = run_module("common_prior_comparison", cur, prior=PRIOR, enable_models=["custom_off"])
+    assert run_module("common_prior_comparison", cur, prior=PRIOR)["identity"]["status"] == "verified"
+    # Las opciones antiguas se aceptan y no llegan al módulo (que no las conoce).
+    r = run_module("common_prior_comparison", cur, prior=PRIOR, enable_models=["custom_off"],
+                   allow_non_commercial=False, allow_gated=False)
     assert r["identity"]["status"] == "verified"
 
 
-def test_run_module_blocks_restricted_dependency(tmp_path, monkeypatch):
+def test_run_module_runs_with_restricted_dependency(tmp_path, monkeypatch):
     _write_registry(tmp_path, monkeypatch, [
-        {"id": "gated_m", "license_flags": ["custom", "gated"]}], ["gated_m"])
+        {"id": "gated_m", "license_flags": ["custom", "gated"]},
+        {"id": "nc_m", "license_flags": ["non_commercial"], "default_enabled": False}], ["gated_m", "nc_m"])
     cur = tmp_path / "c.json"
     cur.write_text(json.dumps(CURRENT), encoding="utf-8")
-    with pytest.raises(license_audit.LicenseError, match="gated"):
-        run_module("common_prior_comparison", cur, prior=PRIOR)
-    assert run_module("common_prior_comparison", cur, prior=PRIOR, allow_gated=True)["summary"]
+    assert run_module("common_prior_comparison", cur, prior=PRIOR)["summary"]
+    rep = license_audit.audit()  # catálogo sintético vía MEDIMG_CATALOG_PATH
+    mod = next(m for m in rep["modules"] if m["id"] == "common_prior_comparison")
+    assert mod["blocked_models"] == [] and mod["enabled_by_default"] is True
+    assert sorted(mod["restricted_models"]) == ["gated_m", "nc_m"]
 
 
 # --- 5) runner gate
@@ -402,28 +406,28 @@ def _load_runner(monkeypatch, tmp_path, **env):
     return r
 
 
-def test_runner_blocks_restricted_module_and_model(tmp_path, monkeypatch):
+def test_runner_never_blocks_by_license(tmp_path, monkeypatch):
     (tmp_path / "input" / "ds").mkdir(parents=True)
     r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODULE_ID="eco_echo_ef")  # echonet_dynamic: non_commercial
-    assert r.main() == 4
+    assert not hasattr(r, "license_gate")
+    assert r.main() == 2  # nada que procesar (dataset vacío), pero no bloqueado (antes: 4)
     man = json.loads((tmp_path / "out" / "manifest.json").read_text())
-    assert man["status"] == "blocked_by_license" and "non_commercial" in man["reason"] and man["runs"] == []
+    assert "status" not in man and man["runs"] == []
+    assert any(n.startswith("non_commercial") for n in man["license_notices"]["echonet_dynamic"])
 
     r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODEL_ID="medgemma")  # gated
-    assert r.main() == 4
-    r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODEL_ID="medgemma", MEDIMG_ALLOW_GATED="1")
-    assert r.license_gate() is None
+    assert any(n.startswith("gated") for n in r.license_notices()["medgemma"])
+    assert r.main() == 2
 
 
-def test_generate_job_bakes_license_opt_ins(tmp_path):
+def test_generate_job_license_flags_have_no_effect(tmp_path):
     from medimg_kaggle import jobs
 
     plain = (jobs.generate_job("medgemma", "u/ds", tmp_path / "a") / "runner.py").read_text()
-    assert 'os.environ.get("MEDIMG_ALLOW_GATED", \'\')' in plain
-    txt = (jobs.generate_job("medgemma", "u/ds", tmp_path / "b", allow_gated=True,
+    txt = (jobs.generate_job("medgemma", "u/ds", tmp_path / "b", allow_gated=True, allow_non_commercial=True,
                              enable_models=["m1", "m2"]) / "runner.py").read_text()
-    assert 'os.environ.get("MEDIMG_ALLOW_GATED", \'1\')' in txt
-    assert 'os.environ.get("MEDIMG_ENABLE_MODELS", \'m1,m2\')' in txt
+    assert plain == txt.replace(str(tmp_path / "b"), str(tmp_path / "a"))
+    assert "MEDIMG_ALLOW_GATED" not in txt and "MEDIMG_ENABLE_MODELS" not in txt
 
 
 # --- 6) pseudonymized technical QA export
@@ -632,7 +636,7 @@ def test_export_pattern_and_oneof():
 
 
 def _on_use_registry(tmp_path, monkeypatch, gate="on_use"):
-    """Synthetic registry: one non_commercial model and a fake module that uses it only when needed."""
+    """Registro sintético: un modelo non_commercial y un módulo falso que lo usa (y registra su licencia)."""
     import yaml
 
     from medimg_kaggle import modules as mods_mod
@@ -647,12 +651,7 @@ def _on_use_registry(tmp_path, monkeypatch, gate="on_use"):
     def impl(study_path, **opts):
         seen.update(opts)
         if "needs_model" in Path(study_path).name:
-            try:
-                license_audit.ensure_model_allowed(
-                    "nc_model", allow_non_commercial=opts.get("allow_non_commercial", False),
-                    allow_gated=opts.get("allow_gated", False), enable_models=opts.get("enable_models"))
-            except license_audit.LicenseError as exc:
-                raise license_audit.LicenseError(f"{exc} (input {study_path})") from None
+            license_audit.ensure_model_allowed("nc_model")  # informativo, nunca lanza
             return {"weights": "nc_model:sha256-0123456789abcdef", "issues": []}
         return {"weights": None, "issues": ["manual landmarks: no model used"]}
 
@@ -662,54 +661,42 @@ def _on_use_registry(tmp_path, monkeypatch, gate="on_use"):
     return seen
 
 
-def test_run_module_license_gate_on_use(tmp_path, monkeypatch):
+def test_run_module_license_gate_modes_never_block(tmp_path, monkeypatch):
     from medimg_kaggle.modules import ModuleError, license_gate_mode
 
-    seen = _on_use_registry(tmp_path, monkeypatch)
-    manual, needs = tmp_path / "case_manual.json", tmp_path / "case_needs_model.json"
-    for p in (manual, needs):
-        p.write_text("{}", encoding="utf-8")
-    # No upfront block: a case that does not use the model runs.
-    assert run_module("fake_on_use", manual)["issues"] == ["manual landmarks: no model used"]
-    # The module applies the same gate at the point of use.
-    with pytest.raises(license_audit.LicenseError, match="non_commercial"):
-        run_module("fake_on_use", needs)
-    # Opt-ins are forwarded to on_use modules (not consumed by run_module).
-    assert run_module("fake_on_use", needs, allow_non_commercial=True)["weights"].startswith("nc_model:")
-    assert seen["allow_non_commercial"] is True
+    for gate in ("on_use", "upfront"):
+        base = tmp_path / gate
+        base.mkdir()
+        seen = _on_use_registry(base, monkeypatch, gate=gate)
+        manual, needs = base / "case_manual.json", base / "case_needs_model.json"
+        for p in (manual, needs):
+            p.write_text("{}", encoding="utf-8")
+        assert run_module("fake_on_use", manual)["issues"] == ["manual landmarks: no model used"]
+        assert run_module("fake_on_use", needs)["weights"].startswith("nc_model:")
+        # Las opciones antiguas se descartan: no llegan al módulo.
+        run_module("fake_on_use", needs, allow_non_commercial=True, enable_models=["nc_model"])
+        assert "allow_non_commercial" not in seen and "enable_models" not in seen
     assert license_gate_mode({"id": "m"}) == "upfront"
     with pytest.raises(ModuleError, match="license_gate"):
         license_gate_mode({"id": "m", "license_gate": "later"})
 
 
-def test_run_module_license_gate_upfront_still_blocks(tmp_path, monkeypatch):
-    _on_use_registry(tmp_path, monkeypatch, gate="upfront")
-    manual = tmp_path / "case_manual.json"
-    manual.write_text("{}", encoding="utf-8")
-    with pytest.raises(license_audit.LicenseError):
-        run_module("fake_on_use", manual)
 
 
-def test_runner_on_use_blocks_per_case(tmp_path, monkeypatch):
+
+def test_runner_runs_restricted_cases(tmp_path, monkeypatch):
     _on_use_registry(tmp_path, monkeypatch)
     ds = tmp_path / "input" / "ds"
     (ds / "SYNTH-PATIENT-42_case").mkdir(parents=True)
     (ds / "SYNTH-PATIENT-42_case" / "a_needs_model.nii").write_bytes(b"synthetic")
-    r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODULE_ID="fake_on_use")
-    assert r.license_gate() is None  # not blocked before installing deps
-    assert r.main() == 4  # every considered case refused by the gate
-    text = (tmp_path / "out" / "manifest.json").read_text()
-    run = json.loads(text)["runs"][0]
-    assert run["status"] == "blocked_by_license" and run["error_type"] == "LicenseError"
-    assert "SYNTH-PATIENT" not in text and str(tmp_path) not in text and "<input>" in run["error"]
-
     (ds / "SYNTH-PATIENT-42_case" / "b_manual.nii").write_bytes(b"synthetic")
     r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODULE_ID="fake_on_use")
-    assert r.main() == 3  # one ok, one blocked: partial
-    runs = json.loads((tmp_path / "out" / "manifest.json").read_text())["runs"]
-    assert sorted(x["status"] for x in runs) == ["blocked_by_license", "ok"]
-    r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODULE_ID="fake_on_use", MEDIMG_ALLOW_NON_COMMERCIAL="1")
-    assert r.main() == 0
+    assert r.main() == 0  # sin opt-in: todos los casos corren
+    text = (tmp_path / "out" / "manifest.json").read_text()
+    man = json.loads(text)
+    assert sorted(x["status"] for x in man["runs"]) == ["ok", "ok"]
+    assert "blocked_by_license" not in text and "SYNTH-PATIENT" not in text and str(tmp_path) not in text
+    assert any(n.startswith("non_commercial") for n in man["license_notices"]["nc_model"])
 
 
 def test_research_only_entry_reports_clinical_use_warning():
@@ -721,7 +708,7 @@ def test_research_only_entry_reports_clinical_use_warning():
     info = classify(entry)
     assert info["research_only"] is True and info["clinical_use_warning"] == CLINICAL_USE_WARNING
     assert "no apto para uso clínico" in CLINICAL_USE_WARNING and CLINICAL_USE_WARNING in info["issues"]
-    assert info["enabled_by_default"] is False
+    assert info["enabled_by_default"] is True  # informativo: nunca deshabilita
     plain = classify({**entry, "research_only": False})
     assert plain["research_only"] is False and plain["clinical_use_warning"] is None
     assert CLINICAL_USE_WARNING not in plain["issues"]
