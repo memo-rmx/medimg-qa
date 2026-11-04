@@ -194,15 +194,17 @@ def test_resize_bbox_standardize():
     assert abs(float(s.mean())) < 1e-5 and float(s.std()) == pytest.approx(1, rel=1e-4)
 
 
-def test_license_gate_refuses_non_commercial(monkeypatch):
+def test_license_never_blocks_non_commercial(monkeypatch):
+    for var in ("MEDIMG_ALLOW_NON_COMMERCIAL", "MEDIMG_ALLOW_GATED", "MEDIMG_ENABLE_MODELS"):
+        monkeypatch.delenv(var, raising=False)
     assert mg_common.check_model_license("mg_density_model")["license_flags"] == ["none"]
-    with pytest.raises(mg_common.LicenseRestrictedError, match="non_commercial"):
-        mg_common.check_model_license("mammo_clip")
-    assert mg_common.check_model_license("mammo_clip", allow_non_commercial=True)["id"] == "mammo_clip"
-    monkeypatch.setenv("MEDIMG_ALLOW_NON_COMMERCIAL", "1")
+    # non_commercial: registro informativo, sin opt-in.
     assert mg_common.check_model_license("mammo_clip")["id"] == "mammo_clip"
-    with pytest.raises(mg_common.LicenseRestrictedError):
-        mg_common.check_model_license("mammo_clip", allow_non_commercial=False)
+    assert mg_common.check_model_license("mammo_clip", allow_non_commercial=False)["id"] == "mammo_clip"
+    from medimg_kaggle.qa import license_audit
+
+    notes = license_audit.ensure_model_allowed("mammo_clip")["license_notices"]
+    assert any(n.startswith("non_commercial") for n in notes)
 
 
 def test_mg_catalog_follows_common_license_contract():

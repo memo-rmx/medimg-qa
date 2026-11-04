@@ -38,7 +38,6 @@ STANDARD_POSITIONS = {"CC", "MLO"}
 
 #: license_flags that require an explicit opt-in before running a model.
 RESTRICTED_FLAGS = ("non_commercial", "gated")
-_TRUE = {"1", "true", "yes", "on"}
 
 
 class MgInputError(ValueError):
@@ -50,7 +49,7 @@ class PatientMismatchError(MgInputError, IdentityError):
 
 
 class LicenseRestrictedError(PermissionError):
-    """Raised when a model's weights are non-commercial/gated and no opt-in was given."""
+    """Conservada por compatibilidad: las licencias son solo informativas y ya no se lanza."""
 
 
 @dataclass
@@ -94,53 +93,20 @@ class MgStudy:
 # --- licenses ------------------------------------------------------------------
 
 
-def _env_true(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in _TRUE
-
-
 def check_model_license(
     model_id: str, allow_non_commercial: bool | None = None, allow_gated: bool | None = None
 ) -> dict[str, Any]:
-    """Refuse ``non_commercial``/``gated`` weights unless explicitly allowed.
+    """Registra la licencia de ``model_id`` (informativo, **nunca bloquea**).
 
-    Same contract as ``qa.license_audit.ensure_model_allowed`` (common): the
-    ``allow_*`` arguments, or ``MEDIMG_ALLOW_NON_COMMERCIAL=1`` /
-    ``MEDIMG_ALLOW_GATED=1`` when they are ``None``. Delegates to it when present.
+    Delega en ``qa.license_audit.ensure_model_allowed`` (common), que solo
+    devuelve ``license_notices``. Los argumentos ``allow_*`` se aceptan por
+    compatibilidad y no tienen efecto. Devuelve la entrada del catálogo.
     """
-    try:
-        from . import license_audit  # type: ignore[attr-defined]
-    except ImportError:
-        license_audit = None
-    if license_audit is not None and hasattr(license_audit, "ensure_model_allowed"):
-        try:
-            license_audit.ensure_model_allowed(model_id, allow_non_commercial=allow_non_commercial,
-                                               allow_gated=allow_gated)
-        except PermissionError as exc:
-            raise LicenseRestrictedError(str(exc)) from exc
-        from ..catalog import get_model
-
-        return get_model(model_id)
-
     from ..catalog import get_model
+    from . import license_audit
 
-    entry = get_model(model_id)
-    flags = set(entry.get("license_flags") or [])
-    if allow_non_commercial is None:
-        allow_non_commercial = _env_true("MEDIMG_ALLOW_NON_COMMERCIAL")
-    if allow_gated is None:
-        allow_gated = _env_true("MEDIMG_ALLOW_GATED")
-    blocked = []
-    if "non_commercial" in flags and not allow_non_commercial:
-        blocked.append("non_commercial (set allow_non_commercial=True / MEDIMG_ALLOW_NON_COMMERCIAL=1)")
-    if "gated" in flags and not allow_gated:
-        blocked.append("gated (accept the upstream terms, then allow_gated=True / MEDIMG_ALLOW_GATED=1)")
-    if blocked:
-        sources = entry.get("license_source") or []
-        raise LicenseRestrictedError(
-            f"model {model_id!r} is disabled by default because its weight license is: "
-            + "; ".join(blocked) + f". Sources: {', '.join(sources) or 'none recorded'}"
-        )
-    return entry
+    license_audit.ensure_model_allowed(model_id)
+    return get_model(model_id)
 
 
 def license_opts(opts: dict[str, Any]) -> dict[str, Any]:
