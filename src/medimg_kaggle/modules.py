@@ -78,7 +78,24 @@ def _run_rx_chest(study_path: Path, **opts: Any) -> dict[str, Any]:
 def _run_common_technical_qa(study_path: Path, **opts: Any) -> dict[str, Any]:
     from .qa import technical_qa
 
-    return technical_qa.run(study_path, order=opts.get("order"))
+    return technical_qa.run(study_path, order=opts.get("order"), max_files=opts.get("max_files"))
+
+
+def _run_common_prior_comparison(study_path: Path, **opts: Any) -> dict[str, Any]:
+    from .qa import prior_comparison
+
+    thresholds = {k: v for k, v in opts.items() if k in prior_comparison.DEFAULTS}
+    return prior_comparison.run(study_path, prior=opts.get("prior"), **thresholds)
+
+
+def _run_common_license_audit(study_path: Path | None = None, **opts: Any) -> dict[str, Any]:
+    """Audit the whole catalog; ``study_path`` may point to a catalog dir (else the default)."""
+    from .qa import license_audit
+
+    catalog = opts.get("catalog_path")
+    if catalog is None and study_path is not None and Path(study_path).exists():
+        catalog = study_path
+    return license_audit.run(catalog)
 
 
 def _run_common_report_qa(study_path: Path, **opts: Any) -> dict[str, Any]:
@@ -101,7 +118,46 @@ _IMPLEMENTATIONS: dict[str, Callable[..., dict[str, Any]]] = {
     "rx_chest": _run_rx_chest,
     "common_technical_qa": _run_common_technical_qa,
     "common_report_qa": _run_common_report_qa,
+    "common_prior_comparison": _run_common_prior_comparison,
+    "common_license_audit": _run_common_license_audit,
 }
+
+
+#: Registros de modalidad: cada archivo ``medimg_kaggle/qa/registry_<modalidad>.py``
+#: exporta ``IMPLEMENTATIONS`` (dict id -> callable). Se descubren solos, así que
+#: cada rama de modalidad solo añade su propio archivo y combinar ramas nunca
+#: toca líneas compartidas de este archivo (antes, dos fábricas casi idénticas
+#: añadidas en el mismo sitio se fusionaban mal y se perdía un ``return _run``).
+_BASE_IMPLEMENTATIONS = frozenset(_IMPLEMENTATIONS)
+
+
+def _modality_implementations() -> dict[str, Callable[..., dict[str, Any]]]:
+    import importlib
+    import pkgutil
+
+    from . import qa
+
+    found: dict[str, Callable[..., dict[str, Any]]] = {}
+    for info in sorted(pkgutil.iter_modules(qa.__path__), key=lambda i: i.name):
+        if not info.name.startswith("registry_"):
+            continue
+        impls = getattr(importlib.import_module(f"{qa.__name__}.{info.name}"), "IMPLEMENTATIONS", None)
+        if not isinstance(impls, dict):
+            raise ModuleError(f"qa/{info.name}.py must export an IMPLEMENTATIONS dict")
+        for module_id, impl in impls.items():
+            if module_id in _BASE_IMPLEMENTATIONS or module_id in found:
+                raise ModuleError(f"module {module_id!r} registered twice (qa/{info.name}.py)")
+            if not callable(impl):
+                raise ModuleError(f"module {module_id!r} in qa/{info.name}.py is not callable")
+            found[module_id] = impl
+    return found
+
+
+_IMPLEMENTATIONS.update(_modality_implementations())
+
+
+#: Keyword options consumed by the license gate (never forwarded to modules).
+LICENSE_OPT_KEYS = ("allow_non_commercial", "allow_gated", "enable_models")
 
 
 def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str, Any]:
@@ -109,7 +165,8 @@ def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str,
 
     ``study_path`` is a NIfTI/DICOM path for image-based modules, or a text
     file path for ``common_report_qa``. Raises ModuleError for unknown ids,
-    NotImplementedError for cataloged-but-unimplemented (stub) modules.
+    NotImplementedError for cataloged-but-unimplemented (stub) modules and
+    nunca bloquea por licencia (``qa.license_audit`` es solo informativo).
     """
     entry = get_module(module_id)  # raises ModuleError if unknown
     impl = _IMPLEMENTATIONS.get(module_id)
@@ -121,7 +178,24 @@ def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str,
             f"TODO: implement it using candidate models: {', '.join(models) if models else 'n/a'}\n"
             f"See models/modules.yaml and models/catalog/ for details."
         )
+    # Licencias: solo registro informativo (decisión del responsable,
+    # 2026-11-04). Nada se bloquea; las antiguas opciones de opt-in
+    # (allow_non_commercial / allow_gated / enable_models) se aceptan y se ignoran.
+    from .qa.license_audit import ensure_module_allowed
+
+    for key in LICENSE_OPT_KEYS:
+        opts.pop(key, None)
+    if license_gate_mode(entry) == "upfront":
+        ensure_module_allowed(entry)  # registra avisos en el log; nunca lanza
     return impl(Path(study_path), **opts)
+
+
+def license_gate_mode(entry: dict[str, Any]) -> str:
+    """``"upfront"`` (por defecto) u ``"on_use"``: dónde se registran los avisos de licencia (informativo)."""
+    mode = str(entry.get("license_gate") or "upfront").strip().lower()
+    if mode not in {"upfront", "on_use"}:
+        raise ModuleError(f"module {entry.get('id')!r}: unknown license_gate {mode!r} (upfront | on_use)")
+    return mode
 
 
 def registered_implementations() -> list[str]:
@@ -136,4 +210,6 @@ __all__ = [
     "get_module",
     "run_module",
     "registered_implementations",
+    "LICENSE_OPT_KEYS",
+    "license_gate_mode",
 ]

@@ -1,43 +1,85 @@
 # Catalog entries for modality MG (mammography). No MedMLX package covers
-# this modality today; these are new SUPPORT-skeleton candidates only.
-# Fields are "unknown" when no source fact or well-established public
-# knowledge backs them - do not guess. Always re-verify licenses before any
-# commercial or clinical use. license_flags: non_commercial | gated | custom
-# | none (none = permissive OSI license such as Apache-2.0/MIT/BSD with no
-# extra restriction known).
+# this modality today; these are SUPPORT-skeleton models only.
+# Fields are "unknown" when no source fact backs them - do not guess. Always
+# re-verify licenses before any commercial or clinical use. license_flags:
+# non_commercial | gated | custom | none (none = permissive OSI license such
+# as Apache-2.0/MIT/BSD with no extra restriction known).
+#
+# License verification (2026-11-03): upstream LICENSE files and READMEs read
+# from raw.githubusercontent.com. None of these models has a separate
+# Hugging Face/model-card license for the weights used here: the NYU weights
+# are committed inside the GitHub repositories and fall under the repository
+# LICENSE. huggingface.co was not reachable from the verification
+# environment, so Mammo-CLIP's HF checkpoint pages were not re-read.
+# license_source: URL(s) of the upstream LICENSE / model card the weight terms
+# were read from; license_verified: date of that check (same contract as
+# models/catalog/common.yaml and qa.license_audit). Models flagged
+# non_commercial/gated are refused by the MG modules unless allowed with
+# allow_non_commercial / allow_gated (or MEDIMG_ALLOW_NON_COMMERCIAL=1 /
+# MEDIMG_ALLOW_GATED=1), see mg_common.check_model_license.
 
 models:
   - id: mg_density_model
     medmlx_package: null
-    name: "Mammographic breast density classification (BI-RADS a/b/c/d)"
-    modality: MG (screening/diagnostic mammography, CC/MLO views)
+    name: "NYU breast density classifier (BI-RADS a/b/c/d, multi-view CNN / histogram)"
+    modality: MG (screening mammography, 4 standard views L-CC/R-CC/L-MLO/R-MLO)
     task: classification (BI-RADS breast density category)
-    upstream_repo: unknown
-    weights_source: unknown
-    license_code: unknown
-    license_weights: unknown
-    license_flags: [custom]
+    upstream_repo: https://github.com/nyukat/breast_density_classifier
+    weights_source: "committed in the repo: saved_models/BreastDensity_BaselineBreastModel/model.p (cnn) and saved_models/BreastDensity_BaselineHistogramModel/model.p (histogram); PyTorch state_dicts converted from TensorFlow"
+    license_code: BSD-2-Clause
+    license_weights: "BSD-2-Clause - weights are distributed in the same repository under its LICENSE (https://github.com/nyukat/breast_density_classifier/blob/master/LICENSE); no separate weight license or model card exists. Trained on NYU private screening data (Wu et al., ICASSP 2018, arXiv:1711.03674)."
+    license_source:
+      - https://github.com/nyukat/breast_density_classifier/blob/master/LICENSE
+      - https://github.com/nyukat/breast_density_classifier/blob/master/README.md
+    license_verified: "2026-11-03"
+    license_flags: [none]
     approx_vram_gb: unknown
-    pip_install: unknown
+    pip_install: "not on PyPI: git clone --depth 1 https://github.com/nyukat/breast_density_classifier && pip install torch numpy pydicom"
     notes: >
-      Mostly research-only/unknown-license models in this space; no vetted
-      open candidate identified with enough confidence to name here.
-      Candidate for the mg_density QA module.
+      Backs the mg_density QA module (src/medimg_kaggle/adapters/mg_density_adapter.py).
+      Inputs: 4 views resized to 2600x2000 and standardized per image. Written
+      for PyTorch 0.4 (2018); not validated on modern hardware/vendors, and
+      our DICOM preprocessing approximates the authors' PNG pipeline.
 
   - id: mg_mass_calc_model
     medmlx_package: null
-    name: "Mammographic mass and microcalcification detection"
+    name: "NYU GMIC - Globally-Aware Multiple Instance Classifier (benign/malignant + saliency maps)"
     modality: MG (screening/diagnostic mammography, CC/MLO views)
-    task: detection (soft-tissue mass and microcalcification clusters)
-    upstream_repo: unknown
-    weights_source: unknown
-    license_code: unknown
-    license_weights: unknown
+    task: per-view classification (benign/malignant findings) with weakly supervised localization (saliency maps); does NOT distinguish masses from calcifications
+    upstream_repo: https://github.com/nyukat/GMIC
+    weights_source: "committed in the repo: models/sample_model_{1..5}.p (5 GMIC-ResNet-18 models; ensemble supported upstream)"
+    license_code: AGPL-3.0
+    license_weights: "AGPL-3.0 - weights are distributed in the same repository under its LICENSE (https://github.com/nyukat/GMIC/blob/master/LICENSE); no separate weight license or model card. Strong copyleft incl. network use: offering it as a service obliges source disclosure of the combined work."
+    license_source:
+      - https://github.com/nyukat/GMIC/blob/master/LICENSE
+      - https://github.com/nyukat/GMIC/blob/master/README.md
+    license_verified: "2026-11-03"
     license_flags: [custom]
     approx_vram_gb: unknown
-    pip_install: unknown
+    pip_install: "not on PyPI: git clone --depth 1 https://github.com/nyukat/GMIC && pip install torch torchvision numpy pydicom"
     notes: >
-      Mostly research-only/unknown-license models in this space (e.g. public
-      DDSM/CBIS-DDSM-trained detectors); no vetted open candidate identified
-      with enough confidence to name here. Candidate for the mg_mass_calc QA
-      module.
+      Backs the mg_mass_calc QA module (src/medimg_kaggle/adapters/mg_mass_calc_adapter.py).
+      Flag custom = AGPL copyleft obligations (not a non-commercial restriction).
+      Preprocessing approximates upstream (bbox crop instead of best-center
+      window search). Shen et al., Medical Image Analysis 2021 (arXiv:2002.07613).
+
+  - id: mammo_clip
+    medmlx_package: null
+    name: "Mammo-CLIP (EfficientNet-B2/B5) + downstream mass / suspicious-calcification / density classifiers and RetinaNet detectors"
+    modality: MG (screening mammography)
+    task: vision-language pretraining; downstream detection of Mass and Suspicious_Calcification (VinDr-Mammo) and density classification
+    upstream_repo: https://github.com/batmanlab/Mammo-CLIP
+    weights_source: "https://huggingface.co/shawn24/Mammo-CLIP (Pre-trained-checkpoints/, Downstream-checkpoints/ fold 0)"
+    license_code: CC-BY-NC-SA-4.0
+    license_weights: "CC BY-NC-SA 4.0 per the repository README 'License and Copyright' section: non-commercial research/education only; commercial use incl. model deployment is prohibited. HF model card not re-read (huggingface.co unreachable during verification)."
+    license_source:
+      - https://github.com/batmanlab/Mammo-CLIP/blob/main/README.md#license-and-copyright
+    license_verified: "2026-11-03"
+    license_flags: [non_commercial]
+    approx_vram_gb: unknown
+    pip_install: "not on PyPI: git clone https://github.com/batmanlab/Mammo-CLIP"
+    notes: >
+      Only candidate found that separates masses from calcifications with
+      released weights. NOT wired into any module and refused by default by
+      mg_common.check_model_license (non_commercial); an opt-in port would
+      need allow_non_commercial=True / MEDIMG_ALLOW_NON_COMMERCIAL=1.

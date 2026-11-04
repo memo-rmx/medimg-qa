@@ -15,7 +15,7 @@ dependencies = [
 [project.optional-dependencies]
 totalseg = ["TotalSegmentator"]
 mcp = ["mcp>=1.0"]
-dev = ["pytest>=7.0", "numpy", "nibabel"]
+dev = ["pytest>=7.0", "numpy", "nibabel", "pydicom"]
 
 [project.scripts]
 medimg-kaggle = "medimg_kaggle.cli:main"
