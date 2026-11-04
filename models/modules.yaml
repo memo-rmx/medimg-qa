@@ -76,30 +76,30 @@ modules:
   - id: rm_synthseg_volumetry
     modality: rm
     priority: P2
-    status: stub
+    status: implemented
     models: [synthseg]
-    description: Whole-brain parcellation and volumetry from brain MRI via SynthSeg.
+    description: Whole-brain parcellation, volumes (cm3, % ICV), QC-score and L/R asymmetry review flags via upstream SynthSeg (mri_synthseg or repo CLI).
 
   - id: rm_brain_tumor
     modality: rm
     priority: P2
-    status: stub
-    models: [segresnet]
-    description: Brain tumor segmentation on MRI (BraTS-style, MONAI SegResNet).
+    status: implemented
+    models: [brats_mri_segmentation, nnunet]
+    description: Brain tumor sub-region segmentation (ET/TC/WT volumes) on T1c/T1/T2/FLAIR via the MONAI brats_mri_segmentation bundle (default) or user-supplied nnU-Net v2 BraTS model.
 
   - id: rm_prostate_pirads
     modality: rm
     priority: P2
-    status: stub
+    status: implemented
     models: [picai_baseline]
-    description: Prostate MRI lesion detection/classification (PI-RADS-like likelihood), PI-CAI baseline.
+    description: PI-RADS support - csPCa lesion candidates + likelihood on bpMRI (T2W/ADC/HBV), PI-CAI nnU-Net baseline. NON-COMMERCIAL weights, requires explicit opt-in.
 
   - id: rm_ms_lesions
     modality: rm
     priority: P2
-    status: stub
+    status: implemented
     models: [ms_lesion_seg]
-    description: Multiple sclerosis lesion segmentation and load estimation on brain MRI.
+    description: MS lesion count, volume and McDonald location (T1w + FLAIR) via LST-AI (PyTorch ensemble).
 
   - id: mg_density
     modality: mg

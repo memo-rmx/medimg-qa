@@ -15,7 +15,9 @@ dependencies = [
 [project.optional-dependencies]
 totalseg = ["TotalSegmentator"]
 mcp = ["mcp>=1.0"]
-dev = ["pytest>=7.0", "numpy", "nibabel"]
+# RM (MRI) modules; SynthSeg itself is TF/FreeSurfer, PI-CAI needs extra picai_* packages.
+rm = ["numpy", "nibabel", "scipy", "SimpleITK", "monai", "lst-ai"]
+dev = ["pytest>=7.0", "numpy", "nibabel", "scipy"]
 
 [project.scripts]
 medimg-kaggle = "medimg_kaggle.cli:main"

@@ -32,7 +32,16 @@ PIP_REQUIREMENTS = {
     "tc_organ_volumes": ["TotalSegmentator"],
     "rx_chest": ["torchxrayvision"],
     "common_technical_qa": ["pydicom"],
+    # RM: SynthSeg (TF) needs FreeSurfer's mri_synthseg or a SynthSeg clone, not pip.
+    "rm_synthseg_volumetry": ["nibabel", "SimpleITK"],
+    "rm_brain_tumor": ["monai", "nibabel", "SimpleITK"],
+    "rm_prostate_pirads": ["picai_prep", "picai_baseline", "report_guided_annotation", "SimpleITK", "nnunet", "scipy"],
+    "rm_ms_lesions": ["lst-ai", "nibabel", "scipy", "SimpleITK"],
 }
+
+#: Modules whose case is a study directory holding one image per MRI sequence
+#: directly inside it (each folder = one case; sub-folders are separate cases).
+STUDY_DIR_MODULES = {"rm_brain_tumor", "rm_prostate_pirads", "rm_ms_lesions"}
 
 KAGGLE_INPUT_ROOT = Path("/kaggle/input")
 KAGGLE_OUTPUT_ROOT = Path("/kaggle/working/outputs")
@@ -93,6 +102,8 @@ def main() -> int:
 
     if MODULE_ID == "common_report_qa":
         inputs = sorted(p for p in dataset_dir.rglob("*.txt") if not p.name.endswith(".order.txt"))
+    elif MODULE_ID in STUDY_DIR_MODULES:
+        inputs = sorted({p.parent for p in dataset_dir.rglob("*") if p.is_file() and p.name.lower().endswith((*NIFTI_SUFFIXES, ".mha"))})
     else:
         inputs = find_inputs(dataset_dir)
     print(f"found {len(inputs)} input(s) under {dataset_dir}")
