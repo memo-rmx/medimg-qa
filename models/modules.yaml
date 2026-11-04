@@ -183,7 +183,7 @@ modules:
     priority: P2
     status: implemented
     models: []
-    description: Weight-license verification of every catalog model (license_source present, restricted non_commercial/gated models disabled by default, hedged permissive claims) and of the modules depending on them.
+    description: Weight-license verification of every catalog model (license_source present, non_commercial/gated/research_only recorded for information only - no model is ever blocked, hedged permissive claims) and of the modules depending on them.
 
   # --- P3 (lowest maturity) ---
   - id: eco_technical_qa
