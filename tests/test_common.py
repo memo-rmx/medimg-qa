@@ -710,3 +710,19 @@ def test_runner_on_use_blocks_per_case(tmp_path, monkeypatch):
     assert sorted(x["status"] for x in runs) == ["blocked_by_license", "ok"]
     r = _load_runner(monkeypatch, tmp_path, MEDIMG_MODULE_ID="fake_on_use", MEDIMG_ALLOW_NON_COMMERCIAL="1")
     assert r.main() == 0
+
+
+def test_research_only_entry_reports_clinical_use_warning():
+    from medimg_kaggle.qa.license_audit import CLINICAL_USE_WARNING, classify
+
+    entry = {"id": "synthetic_research_model", "license_flags": ["non_commercial"], "research_only": True,
+             "default_enabled": False, "license_weights": "CC BY-NC-SA 4.0 (sintético)",
+             "license_source": ["https://example.org/LICENSE"], "license_verified": "2026-11-01"}
+    info = classify(entry)
+    assert info["research_only"] is True and info["clinical_use_warning"] == CLINICAL_USE_WARNING
+    assert "no apto para uso clínico" in CLINICAL_USE_WARNING and CLINICAL_USE_WARNING in info["issues"]
+    assert info["enabled_by_default"] is False
+    plain = classify({**entry, "research_only": False})
+    assert plain["research_only"] is False and plain["clinical_use_warning"] is None
+    assert CLINICAL_USE_WARNING not in plain["issues"]
+    assert classify({k: v for k, v in entry.items() if k != "research_only"})["research_only"] is False

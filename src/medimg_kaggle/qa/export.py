@@ -294,7 +294,8 @@ MODULE_SCHEMAS: dict[str, Spec] = {
         "models": ListOf(Obj({
             "id": TOKEN, "name": TEXT, "license_flags": ListOf(TOKEN), "license_weights": TEXT,
             "license_source": ListOf(URL), "license_verified": DATE, "status": TOKEN, "verified": BOOL,
-            "default_enabled": BOOL, "enabled_by_default": BOOL, "issues": ListOf(TEXT),
+            "default_enabled": BOOL, "enabled_by_default": BOOL, "research_only": BOOL,
+            "clinical_use_warning": TEXT, "issues": ListOf(TEXT),
         })),
         "modules": ListOf(Obj({"id": TOKEN, "models": ListOf(TOKEN), "blocked_models": ListOf(TOKEN),
                                "missing_models": ListOf(TOKEN), "enabled_by_default": BOOL})),

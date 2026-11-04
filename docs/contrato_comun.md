@@ -55,6 +55,7 @@ Cada entrada de `models/catalog/*.yaml` documenta su licencia:
 - `license_flags`: `none` | `custom` | `non_commercial` | `gated`.
 - `license_source` (texto o lista) y/o `license_sources` (lista): URL del LICENSE o de la model card de donde se leyeron los términos. Ambos campos se combinan.
 - `license_verified: "AAAA-MM-DD"`: fecha de la verificación. **Una URL sola no cuenta como verificación**: `verified` solo es verdadero si hay URL y una fecha válida que no esté en el futuro.
+- `research_only: true` (opcional): pesos solo para investigación. `common_license_audit` lo reporta con el aviso **"no apto para uso clínico"** (`research_only`, `clinical_use_warning`) y el `LicenseError` lo repite. No habilita ni bloquea nada por sí solo: combínalo con `non_commercial` y/o `default_enabled: false`.
 - `default_enabled: false` (opcional, en cualquier entrada, incluidas las `custom`): el modelo queda deshabilitado hasta que se habilite explícitamente.
 
 `license_audit.ensure_model_allowed()` / `ensure_module_allowed()` **bloquean** (lanzan `LicenseError`) por defecto:

@@ -36,6 +36,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 RESTRICTED_FLAGS = ("non_commercial", "gated")
+#: Aviso para entradas con ``research_only: true`` (p. ej. pesos "for research purposes only").
+CLINICAL_USE_WARNING = "no apto para uso clínico (research_only: solo investigación)"
 _HEDGE_RE = re.compile(r"\b(unknown|verify|confirm|unverified|tentative)\b", re.IGNORECASE)
 _TRUE = {"1", "true", "yes", "on"}
 
@@ -92,6 +94,7 @@ def classify(entry: dict[str, Any]) -> dict[str, Any]:
     verified = bool(sources) and verified_on is not None
     default_enabled = _default_enabled(entry)
     restricted = [f for f in flags if f in RESTRICTED_FLAGS]
+    research_only = _default_enabled({"default_enabled": entry.get("research_only", False)})
     unknown_terms = weights_text.strip().lower().startswith("unknown")
 
     if restricted:
@@ -108,6 +111,8 @@ def classify(entry: dict[str, Any]) -> dict[str, Any]:
         issues.append("license_source present but license_verified (YYYY-MM-DD, not in the future) missing/invalid: not verified")
     if not default_enabled:
         issues.append("default_enabled: false - disabled until explicitly enabled")
+    if research_only:
+        issues.append(CLINICAL_USE_WARNING)
     if not flags:
         issues.append("license_flags is empty")
     if "none" in flags and len(flags) > 1:
@@ -128,6 +133,8 @@ def classify(entry: dict[str, Any]) -> dict[str, Any]:
         "verified": verified,
         "default_enabled": default_enabled,
         "enabled_by_default": default_enabled and not restricted,
+        "research_only": research_only,
+        "clinical_use_warning": CLINICAL_USE_WARNING if research_only else None,
         "issues": issues,
     }
 
@@ -175,6 +182,7 @@ def ensure_model_allowed(
             f"model {model_id!r} is blocked by default: "
             + "; ".join(blocked)
             + f". Sources: {', '.join(info['license_source']) or 'none recorded'}"
+            + (f". Aviso: {CLINICAL_USE_WARNING}" if info["research_only"] else "")
         )
     return info
 
@@ -220,6 +228,7 @@ def audit(
         "permissive": sum(m["status"] == "permissive" for m in models),
         "review": sum(m["status"] == "review" for m in models),
         "restricted": sum(m["status"] == "restricted" for m in models),
+        "research_only": sum(m["research_only"] for m in models),
     }
     issues = [f"{m['id']}: {i}" for m in models for i in m["issues"]]
     issues += [f"module {r['id']}: unknown catalog model(s) {r['missing_models']}" for r in module_report if r["missing_models"]]
@@ -231,4 +240,4 @@ def run(catalog_path: Path | str | None = None) -> dict[str, Any]:
     return audit(catalog_path)
 
 
-__all__ = ["LicenseError", "RESTRICTED_FLAGS", "classify", "ensure_model_allowed", "ensure_module_allowed", "audit", "run"]
+__all__ = ["LicenseError", "RESTRICTED_FLAGS", "CLINICAL_USE_WARNING", "classify", "ensure_model_allowed", "ensure_module_allowed", "audit", "run"]
