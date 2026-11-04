@@ -7,12 +7,16 @@ from .base import Adapter, RunResult
 from .stubs import StubAdapter
 from .totalsegmentator import TotalSegmentatorAdapter
 from .torchxrayvision_adapter import RxChestAdapter
+from .echonet_dynamic import EchoNetDynamicAdapter
+from .thyroid_trfe import ThyroidTrfeAdapter
 
 #: Explicit real adapters, keyed by catalog model id. Every other id falls
 #: back to StubAdapter.
 _REAL_ADAPTERS: dict[str, type[Adapter]] = {
     "totalsegmentator": TotalSegmentatorAdapter,
     "torchxrayvision": RxChestAdapter,
+    "echonet_dynamic": EchoNetDynamicAdapter,
+    "thyroid_tirads_model": ThyroidTrfeAdapter,
 }
 
 
@@ -44,6 +48,8 @@ __all__ = [
     "StubAdapter",
     "TotalSegmentatorAdapter",
     "RxChestAdapter",
+    "EchoNetDynamicAdapter",
+    "ThyroidTrfeAdapter",
     "get_adapter",
     "registered_real_adapters",
     "list_models",

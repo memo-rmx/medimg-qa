@@ -63,7 +63,7 @@ modules:
     priority: P1
     status: implemented
     models: []
-    description: DICOM header technical QA (Modality, BodyPartExamined, Laterality, SeriesDescription) vs the study order, via pydicom.
+    description: DICOM header technical QA over every instance of the study (Modality, BodyPartExamined, Laterality, SeriesDescription per series) vs the study order, via pydicom.
 
   - id: common_report_qa
     modality: common
@@ -174,28 +174,35 @@ modules:
   - id: common_prior_comparison
     modality: common
     priority: P2
-    status: stub
+    status: implemented
     models: []
-    description: Generic current-vs-prior study comparison helper shared across modalities.
+    description: Generic current-vs-prior comparison of structured findings/measurements (new/resolved/increased/decreased/stable, volume doubling time) shared across modalities.
+
+  - id: common_license_audit
+    modality: common
+    priority: P2
+    status: implemented
+    models: []
+    description: Weight-license verification of every catalog model (license_source present, non_commercial/gated/research_only recorded for information only - no model is ever blocked, hedged permissive claims) and of the modules depending on them.
 
   # --- P3 (lowest maturity) ---
   - id: eco_technical_qa
     modality: eco
     priority: P3
-    status: stub
+    status: implemented
     models: []
-    description: Ultrasound technical QA (probe/preset, labeled laterality/site, image quality flags). Low maturity.
+    description: Ultrasound technical QA over all study DICOMs (order match, burned-in PHI flag, calibration, transducer/preset, cine timing, image-quality heuristics). Low maturity.
 
   - id: eco_thyroid_tirads
     modality: eco
     priority: P3
-    status: stub
+    status: implemented
     models: [thyroid_tirads_model]
-    description: Thyroid nodule TI-RADS-like scoring from ultrasound. Low maturity.
+    description: Thyroid nodule segmentation (TRFE+) -> size/taller-than-wide + rule-based ACR TI-RADS calculator, compared to the reported TR. Restricted weights (opt-in). Low maturity.
 
   - id: eco_echo_ef
     modality: eco
     priority: P3
-    status: stub
+    status: implemented
     models: [echonet_dynamic]
-    description: Left ventricular ejection fraction estimation from echocardiogram video (EchoNet-Dynamic). Low maturity.
+    description: LVEF estimation from apical-4-chamber echo cine (EchoNet-Dynamic r2plus1d_18), compared to the reported EF. Restricted weights (opt-in). Low maturity.

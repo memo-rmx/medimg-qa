@@ -93,7 +93,9 @@ pip install -e ".[mcp]"
 6. Dentro del kernel, `runner.py` recorre `/kaggle/input/<dataset>` buscando
    archivos `*.nii.gz`/`*.nii` y carpetas DICOM, corre el adaptador del
    modelo sobre cada uno, y escribe las salidas más un `manifest.json` en
-   `/kaggle/working/outputs`.
+   `/kaggle/working/outputs`. Cada caso se identifica con un seudónimo
+   `file-<HMAC>` (también nombre de su carpeta de salida) y los errores se
+   exportan saneados, sin rutas ni traceback (ver `docs/contrato_comun.md`).
 
 ### Modelos sin adaptador real todavía
 
@@ -152,8 +154,9 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
   | `sam_med3d` | tc | TC y RM, segmentación interactiva | Apache-2.0 (LICENSE) |
   | `echoprime` | eco | ECO, modelo fundacional | Académica de Cedars-Sinai, no comercial (LICENSE) |
 - Registro de módulos: `models/modules.yaml` (prioridad P1: TC, RX tórax, QA técnico y de informes; P2: RM, MG y resto de RX; P3: ECO).
-- Implementados: `tc_organ_volumes` (TotalSegmentator + volúmenes), `rx_chest` (TorchXRayVision), `common_technical_qa` (cabeceras DICOM vs orden: modalidad, región, lateralidad, descripción de serie), `common_report_qa` (reglas sobre texto desidentificado en español: lateralidad derecho/izquierdo, hallazgos críticos sin constancia de comunicación, pregunta clínica respondida; gancho LLM desactivado por defecto).
+- Implementados: `tc_organ_volumes` (TotalSegmentator + volúmenes), `rx_chest` (TorchXRayVision), `common_technical_qa` (cabeceras DICOM de **todas** las instancias del estudio vs orden: modalidad, región, lateralidad, descripción de serie por serie; consistencia de StudyInstanceUID/modalidad; `order_compared=false` si no hay orden), `common_prior_comparison` (comparación genérica actual vs previo sobre hallazgos/mediciones estructurados en JSON: nuevo/resuelto/aumentado/disminuido/estable, tiempo de duplicación de volumen; previo vía `<caso>.prior.json`), `common_license_audit` (verificación de licencias de pesos de todo el catálogo: `license_source` con URL, registro **informativo** de `non_commercial`/`gated`/`research_only` vía `qa.license_audit`: ningún modelo se bloquea por licencia), `common_report_qa` (reglas sobre texto desidentificado en español: lateralidad derecho/izquierdo, hallazgos críticos sin constancia de comunicación, pregunta clínica respondida; gancho LLM desactivado por defecto).
 - Kaggle: `medimg-kaggle generate-job --module rx_chest --dataset usuario/ds --out jobs/x`; el runner enruta por `Modality` DICOM (CT→tc, MR→rm, CR/DX→rx, MG→mg, US→eco) y marca como `skipped` lo que no corresponde.
+- **Contrato común** de todos los módulos (identidad pseudonimizada, pseudonimización antes de exportar, registro informativo de licencias (ningún modelo se bloquea por licencia)): ver [`docs/contrato_comun.md`](docs/contrato_comun.md).
 - CLI: `medimg-kaggle list-modules`. MCP: `list_modules`, `run_qa(module, study, dry_run=True)`.
 
 | Módulo | Modalidad | Prioridad | Estado | Modelos |
@@ -180,10 +183,24 @@ mínimo; nunca requieren credenciales de Kaggle ni pesos de modelos reales.
 | `rx_leg_length` | rx | P2 | stub | leg_length_rx |
 | `rx_knee_kl` | rx | P2 | stub | knee_kl_rx |
 | `rx_ped_acetabular` | rx | P2 | stub | ped_acetabular_rx |
-| `common_prior_comparison` | common | P2 | stub | — |
-| `eco_technical_qa` | eco | P3 | stub | — |
-| `eco_thyroid_tirads` | eco | P3 | stub | thyroid_tirads_model |
-| `eco_echo_ef` | eco | P3 | stub | echonet_dynamic |
+| `common_prior_comparison` | common | P2 | implemented | — |
+| `common_license_audit` | common | P2 | implemented | — |
+| `eco_technical_qa` | eco | P3 | implemented | — |
+| `eco_thyroid_tirads` | eco | P3 | implemented (requiere pesos locales) | thyroid_tirads_model (TRFE+) |
+| `eco_echo_ef` | eco | P3 | implemented (requiere pesos locales) | echonet_dynamic |
+
+### ECO (ecografía, P3, baja madurez)
+
+- `eco_technical_qa`: reglas sobre **todas** las imágenes DICOM US del estudio (orden, `BurnedInAnnotation` = posible PHI en píxeles, calibración física, transductor/preset, cine con `FrameTime`, heurísticas de calidad de imagen).
+- `eco_thyroid_tirads`: segmentación del nódulo con TRFE+ (upstream PyTorch) → tamaño y forma *taller-than-wide* + calculadora ACR TI-RADS por reglas (`qa/tirads.py`); compara con el TR informado (`reported_tirads`). Composición, ecogenicidad, márgenes y focos ecogénicos deben aportarse (`tirads_features`); si faltan, el TR es una cota inferior.
+- `eco_echo_ef`: FEVI con EchoNet-Dynamic (`r2plus1d_18`, clips de 32 frames, periodo 2) sobre cine apical 4 cámaras; compara con la FE informada (`reported_ef`, tolerancia 10 puntos).
+- Antes de inferir se valida que la entrada DICOM sea **un solo estudio y un solo paciente** (`StudyInstanceUID` y `PatientID`: si se mezclan valores distintos se rechaza; si faltan o están vacíos no se ignoran, se marca `identity.status="missing"` con una advertencia) y la **adquisición correcta** (US de tiroides; cine apical 4 cámaras por `ViewCodeSequence`/descripciones). Las entradas `.npy`/`.avi` requieren `acquisition="thyroid"|"a4c"`; `skip_acquisition_check=True` lo omite pero queda registrado.
+- Las salidas ECO **no contienen rutas, nombres de archivo, `StudyInstanceUID` ni `PatientID` en claro** (tampoco en los mensajes de error): se exportan seudónimos HMAC-SHA256 (`file-<16hex>`, `st-<16hex>`, `pt-<16hex>`; `source_pseudo_id` e `identity` en los adaptadores, `file_pseudo_id` por archivo en `eco_technical_qa`). La clave sale de `MEDIMG_PSEUDO_KEY` (seudónimos estables entre ejecuciones) o, si no existe, de una clave efímera por proceso; misma fórmula que el contrato común. Las entradas `.npy`/`.avi` quedan con `identity.status="unverified"`. El campo `weights` de la salida tampoco lleva la ruta de los pesos: es `<id del modelo>:sha256-<16 hex del contenido>` (y la fuente de normalización del sidecar se indica como `<weights>.norm.json`).
+- Contrato común: `eco_common` usa `contract.pseudonymize`; los resultados de `eco_technical_qa`, `eco_thyroid_tirads`, `eco_echo_ef` y de los adaptadores `thyroid_tirads_model`/`echonet_dynamic` tienen esquema en `export.MODULE_SCHEMAS`/`ADAPTER_SCHEMAS` (allowlist del manifest).
+- Con `BurnedInAnnotation=YES` el caso se marca (`phi_risk`, `pixel_export_blocked`) y no se exportan máscaras ni otros derivados de píxeles; el runner de Kaggle lo refleja en `manifest.json`.
+- EchoNet-Dynamic exige la **media/desviación estándar del set de entrenamiento** (upstream no las guarda en el checkpoint): `mean=`/`std=`, `MEDIMG_ECHONET_MEAN`/`MEDIMG_ECHONET_STD` o `<pesos>.norm.json`. No se normaliza con las estadísticas del propio cine. Los clips se procesan por lotes (generador) y los pesos se cargan con `torch.load(weights_only=True)`.
+- Carga de pesos (`eco_common.safe_torch_load`, EchoNet y TRFE-Net+): siempre `weights_only=True`. Los escalares y arrays de numpy se permiten con su nombre de numpy 1.x (`numpy.core.multiarray.*`) y de numpy 2.x (`numpy._core.multiarray.*`), así que los checkpoints de EchoNet cargan con numpy>=2 **sin re-guardarlos**. Si `torch.load` rechaza un zip (p. ej. `Expected hasRecord('version')` con los pesos TRFE-Net+ re-comprimidos, o un zip que envuelve el `.pth`), se repara una copia temporal: una sola carpeta raíz más el registro `version`, o se extrae el checkpoint interno. Un archivo TorchScript se carga con `torch.jit.load(...).state_dict()`. El archivo original nunca se modifica.
+- **Licencias solo informativas (2026-11-04)**: los dos modelos están habilitados por defecto, sin opt-in (`allow_restricted_weights`/`MEDIMG_ALLOW_RESTRICTED_WEIGHTS` ya no existen) ni `MEDIMG_ENABLE_MODELS`/`MEDIMG_ALLOW_*`. Los términos quedan como registro en el catálogo (`license_flags`) y en la salida (`license_note`, `license_notices`): EchoNet-Dynamic tiene código "all rights reserved" y datos bajo DUA no comercial; los pesos de TRFE+/TN3K no declaran licencia. Revísalos antes de cualquier uso comercial o clínico. Hacen falta rutas locales a los pesos (`MEDIMG_ECHONET_WEIGHTS`; `MEDIMG_TRFE_REPO` + `MEDIMG_TRFE_WEIGHTS`); nunca se descargan automáticamente.
 
 ## Dictado radiológico en español (ElevenLabs Scribe)
 
