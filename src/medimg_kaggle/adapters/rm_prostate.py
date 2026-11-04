@@ -14,9 +14,10 @@ Mirrors the upstream Grand Challenge inference script
 
 LICENSE: code is Apache-2.0, but the weights were trained on the PI-CAI
 public data/labels (CC BY-NC 4.0) and the algorithm card says "research use
-only". This adapter therefore refuses to run unless the caller opts in
-explicitly with ``accept_noncommercial=True`` or
-``MEDIMG_ACCEPT_NONCOMMERCIAL=1``. Weights are never downloaded here.
+only". Licenses are informational only (owner decision, 2026-11-04): the
+adapter runs without any opt-in and records the terms in ``license_note``;
+``accept_noncommercial`` / ``MEDIMG_ACCEPT_NONCOMMERCIAL`` are accepted and
+ignored. Weights are never downloaded here.
 """
 
 from __future__ import annotations
@@ -32,7 +33,6 @@ from .rm_common import (
     check_spatial_match,
     find_sequences,
     image_suffix,
-    noncommercial_opt_in,
     prepare_image,
     read_geometry,
     require_study_uid,
@@ -174,12 +174,6 @@ class PicaiBaselineAdapter(Adapter):
 
     def run(self, input_path: Path, output_dir: Path, **opts: Any) -> RunResult:
         """Writes only the detection map to ``output_dir`` (intermediates in a temp dir)."""
-        if not noncommercial_opt_in(opts):
-            raise PermissionError(
-                "picai_baseline weights are research/non-commercial (trained on PI-CAI data, "
-                "CC BY-NC 4.0). Pass accept_noncommercial=True or set "
-                "MEDIMG_ACCEPT_NONCOMMERCIAL=1 after reviewing the terms."
-            )
         import numpy as np
 
         input_path = Path(input_path)

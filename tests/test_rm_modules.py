@@ -347,15 +347,21 @@ def _softmax_fn(seqs):
     return sm, (0.5, 0.5, 3.0)
 
 
-def test_prostate_requires_noncommercial_opt_in(tmp_path, monkeypatch):
+def test_prostate_runs_without_noncommercial_opt_in(tmp_path, monkeypatch):
+    """Licencias solo informativas: sin accept_noncommercial ni MEDIMG_ACCEPT_NONCOMMERCIAL corre igual."""
     monkeypatch.delenv("MEDIMG_ACCEPT_NONCOMMERCIAL", raising=False)
     study = _prostate_study(tmp_path / "study")
-    with pytest.raises(PermissionError, match="non-commercial"):
-        run_module("rm_prostate_pirads", study, output_dir=tmp_path / "out", predict_fn=_softmax_fn)
+    res = run_module("rm_prostate_pirads", study, output_dir=tmp_path / "out", predict_fn=_softmax_fn,
+                     threshold=0.2)
+    assert res["case_likelihood"] == pytest.approx(0.8)
+    assert "non-commercial" in json.dumps(res)  # el término queda registrado (license_note)
+    monkeypatch.setenv("MEDIMG_ACCEPT_NONCOMMERCIAL", "0")
+    again = run_module("rm_prostate_pirads", study, output_dir=tmp_path / "out2", predict_fn=_softmax_fn,
+                       threshold=0.2, accept_noncommercial=False)
+    assert again["case_likelihood"] == res["case_likelihood"]
 
 
 def test_prostate_module_with_mock_softmax(tmp_path, monkeypatch):
-    monkeypatch.setenv("MEDIMG_ACCEPT_NONCOMMERCIAL", "1")
     study = _prostate_study(tmp_path / "study")
     res = run_module("rm_prostate_pirads", study, output_dir=tmp_path / "out", predict_fn=_softmax_fn,
                      threshold=0.2)
@@ -698,7 +704,6 @@ def test_check_same_study_statuses(tmp_path):
 
 def _no_uid_study(tmp_path, monkeypatch, module):
     """Multi-sequence synthetic study whose sequences carry no StudyInstanceUID sidecar."""
-    monkeypatch.setenv("MEDIMG_ACCEPT_NONCOMMERCIAL", "1")
     if module == "rm_brain_tumor":
         study, opts = _brats_study(tmp_path / "study"), {"predict_fn": _tumor_predict}
     elif module == "rm_prostate_pirads":
@@ -762,7 +767,6 @@ def test_synthseg_single_volume_needs_no_uid(tmp_path, monkeypatch, suffix):
 
 
 def test_prostate_rejects_far_apart_sequences(tmp_path, monkeypatch):
-    monkeypatch.setenv("MEDIMG_ACCEPT_NONCOMMERCIAL", "1")
     study = tmp_path / "study"
     _save(study / "pt_t2w.nii.gz", np.zeros((4, 8, 8)))
     _save(study / "pt_adc.nii.gz", np.zeros((2, 4, 4)), zooms=(2.0, 2.0, 2.0))  # other grid, same centre-ish
@@ -783,7 +787,6 @@ def _assert_no_paths(result, *roots: Path):
 
 
 def test_results_contain_no_paths_or_intermediates(tmp_path, monkeypatch):
-    monkeypatch.setenv("MEDIMG_ACCEPT_NONCOMMERCIAL", "1")
 
     # brain tumor (MONAI mock)
     study = _brats_study(tmp_path / "bt")

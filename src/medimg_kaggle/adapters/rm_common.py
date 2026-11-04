@@ -444,10 +444,3 @@ def voxel_volume_mm3(zooms: Sequence[float]) -> float:
     for z in list(zooms)[:3]:
         vol *= float(z)
     return vol
-
-
-def noncommercial_opt_in(opts: Mapping[str, Any]) -> bool:
-    """True when the caller explicitly accepted non-commercial model terms."""
-    if opts.get("accept_noncommercial"):
-        return True
-    return os.environ.get("MEDIMG_ACCEPT_NONCOMMERCIAL", "") == "1"
