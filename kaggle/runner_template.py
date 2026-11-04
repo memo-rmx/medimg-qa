@@ -45,7 +45,8 @@ PIP_REQUIREMENTS = {
     # RX P2 (torch is preinstalled on Kaggle GPU images)
     "rx_tubes_lines": ["pydicom"],
     "rx_fracture": ["pydicom", "ultralytics"],
-    "rx_bone_age": ["pydicom", "transformers", "timm", "albumentations"],
+    # transformers<5: el modelo remoto de ianpan/bone-age falla en 5.x (all_tied_weights_keys).
+    "rx_bone_age": ["pydicom", "transformers<5", "timm", "albumentations"],
     "rx_cobb": ["pydicom"],
     "rx_leg_length": ["pydicom"],
     "rx_knee_kl": ["pydicom"],

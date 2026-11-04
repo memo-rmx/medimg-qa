@@ -89,7 +89,7 @@ models:
     hf_revision: null
     artifact_sha256: {}
     approx_vram_gb: unknown
-    pip_install: pip install transformers timm albumentations torch
+    pip_install: "pip install 'transformers<5' timm albumentations torch  # transformers 5.x rompe el modelo remoto (all_tied_weights_keys)"
     notes: >
       Backs rx_bone_age (BoneAgeAdapter). Requires patient sex (opts sex=, order
       sidecar patient_sex, or DICOM PatientSex). trust_remote_code executes code

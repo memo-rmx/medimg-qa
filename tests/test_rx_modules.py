@@ -896,3 +896,31 @@ def test_runner_rx_module_never_blocked_by_license(tmp_path, dicom_image, monkey
     assert manifest["runs"][0]["status"] == "ok"
     assert any("non_commercial" in n for n in manifest["license_notices"]["tube_line_position"])
     assert "license_notices" in manifest["runs"][0]["metadata"]
+
+
+@pytest.mark.parametrize("version,ok", [("4.46.3", True), ("5.0.0", False), ("5.1.0.dev0", False)])
+def test_bone_age_requires_transformers_below_5(npy_image, tmp_path, fake_hub, version, ok):
+    """Smoke test de Kaggle: el modelo remoto falla con transformers 5.x (all_tied_weights_keys)."""
+    snap, hashes, calls = fake_hub
+    sys.modules["transformers"].__version__ = version
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    if ok:
+        out = run_module("rx_bone_age", npy_image, output_dir=tmp_path / "o", sex="F", revision=sha,
+                         artifact_sha256=hashes)
+        assert out["bone_age_months"] == pytest.approx(120.0)
+    else:
+        with pytest.raises(RuntimeError, match="transformers<5"):
+            run_module("rx_bone_age", npy_image, output_dir=tmp_path / "o", sex="F", revision=sha,
+                       artifact_sha256=hashes)
+        assert "download" not in calls  # se comprueba antes de descargar
+
+
+def test_runner_pins_transformers_below_5_for_bone_age():
+    import importlib.util
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("runner_reqs_rx", root / "kaggle" / "runner_template.py")
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    assert "transformers<5" in runner.PIP_REQUIREMENTS["rx_bone_age"]
+    assert "transformers" not in runner.PIP_REQUIREMENTS["rx_bone_age"]

@@ -490,6 +490,22 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def require_transformers_below_5() -> None:
+    """El código remoto de ianpan/bone-age falla con transformers 5.x (``all_tied_weights_keys``).
+
+    Se comprueba antes de descargar nada para dar un error claro (fijado en
+    ``kaggle/runner_template.py`` y en el catálogo: ``transformers<5``).
+    """
+    import transformers
+
+    major = str(getattr(transformers, "__version__", "0")).split(".", 1)[0]
+    if major.isdigit() and int(major) >= 5:
+        raise RuntimeError(
+            f"rsna_bone_age needs transformers<5 (found {transformers.__version__}): "
+            "pip install 'transformers<5'"
+        )
+
+
 def verify_snapshot(local_dir: Path, expected: dict[str, str]) -> dict[str, str]:
     """Check every code/weight/config file of a snapshot against ``expected`` sha256.
 
@@ -575,9 +591,10 @@ class BoneAgeAdapter(Adapter):
         except ImportError as exc:
             raise RuntimeError(
                 "transformers/huggingface_hub are not installed. Install with "
-                "`pip install transformers huggingface_hub timm albumentations torch` "
+                "`pip install 'transformers<5' huggingface_hub timm albumentations torch` "
                 "(see models/catalog/rx.yaml:rsna_bone_age)."
             ) from exc
+        require_transformers_below_5()
         local_dir = Path(snapshot_download(repo, revision=revision, local_dir=opts.get("cache_dir")))
         verify_snapshot(local_dir, expected)
         model = AutoModel.from_pretrained(str(local_dir), trust_remote_code=True, local_files_only=True)
