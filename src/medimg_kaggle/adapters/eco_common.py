@@ -17,9 +17,9 @@ from typing import Any
 # UIDs, PatientID and paths never leave the ECO modules in clear.
 from ..qa.contract import PSEUDO_KEY_ENV, pseudonymize  # noqa: F401 - re-exported
 
-#: Env var that opts in to models whose weights are not under a verified
-#: permissive license (non-commercial, research-only, unlicensed or gated).
-RESTRICTED_WEIGHTS_ENV = "MEDIMG_ALLOW_RESTRICTED_WEIGHTS"
+# Licencias: solo registro informativo (decisión del responsable, 2026-11-04).
+# Ningún modelo ECO se bloquea; la salida lleva ``license_note`` y
+# ``license_notices`` (del catálogo) como información.
 
 
 def file_pseudo_id(path: Path | str, root: Path | str | None = None) -> str | None:
@@ -51,24 +51,14 @@ def weights_fingerprint(model_id: str, weights: Path | str | None) -> str:
     return f"{model_id}:sha256-{digest.hexdigest()[:16]}"
 
 
-class RestrictedWeightsError(PermissionError):
-    """Raised when a model with restricted/unverified weight terms is used without opt-in."""
+def license_notices(model_id: str) -> list[str]:
+    """Avisos de licencia del catálogo para ``model_id`` (solo informativo, nunca bloquea)."""
+    try:
+        from ..qa.license_audit import ensure_model_allowed
 
-
-def require_restricted_opt_in(model_id: str, license_note: str, opts: dict[str, Any]) -> None:
-    """Refuse to run unless the caller explicitly accepted the weight terms.
-
-    Opt in with ``allow_restricted_weights=True`` or by setting
-    ``MEDIMG_ALLOW_RESTRICTED_WEIGHTS=1`` (e.g. in a Kaggle job), after
-    reading the license notes in ``models/catalog/eco.yaml``.
-    """
-    if opts.get("allow_restricted_weights") or os.environ.get(RESTRICTED_WEIGHTS_ENV) == "1":
-        return
-    raise RestrictedWeightsError(
-        f"{model_id}: weights are not under a verified permissive license ({license_note}). "
-        f"Disabled by default. Review models/catalog/eco.yaml:{model_id} and, if your use is "
-        f"allowed, pass allow_restricted_weights=True or set {RESTRICTED_WEIGHTS_ENV}=1."
-    )
+        return list(ensure_model_allowed(model_id).get("license_notices") or [])
+    except Exception:  # noqa: BLE001 - informativo: nunca hace fallar la ejecución
+        return []
 
 
 def resolve_opt(opts: dict[str, Any], key: str, env: str) -> Any:

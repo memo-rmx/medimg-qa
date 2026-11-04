@@ -258,6 +258,7 @@ _ECO_WEIGHTS = Pattern(r"[a-z0-9_]{1,64}:(?:sha256-[0-9a-f]{16}|sha256-unavailab
 _ECO_COMMON = {
     "source_pseudo_id": PSEUDO, "identity": _ECO_IDENTITY, "phi_risk": BOOL, "pixel_export_blocked": BOOL,
     "flags": ListOf(TEXT), "weights": _ECO_WEIGHTS, "upstream": URL, "license_note": TEXT,
+    "license_notices": ListOf(TEXT),
 }
 _ECO_THYROID = {
     **_ECO_COMMON,
@@ -338,9 +339,10 @@ MODULE_SCHEMAS: dict[str, Spec] = {
         "models": ListOf(Obj({
             "id": TOKEN, "name": TEXT, "license_flags": ListOf(TOKEN), "license_weights": TEXT,
             "license_source": ListOf(URL), "license_verified": DATE, "status": TOKEN, "verified": BOOL,
-            "default_enabled": BOOL, "enabled_by_default": BOOL, "issues": ListOf(TEXT),
+            "default_enabled": BOOL, "enabled_by_default": BOOL, "license_notices": ListOf(TEXT), "research_only": BOOL,
+            "clinical_use_warning": TEXT, "issues": ListOf(TEXT),
         })),
-        "modules": ListOf(Obj({"id": TOKEN, "models": ListOf(TOKEN), "blocked_models": ListOf(TOKEN),
+        "modules": ListOf(Obj({"id": TOKEN, "models": ListOf(TOKEN), "blocked_models": ListOf(TOKEN), "restricted_models": ListOf(TOKEN),
                                "missing_models": ListOf(TOKEN), "enabled_by_default": BOOL})),
         "issues": ListOf(TEXT),
     }),

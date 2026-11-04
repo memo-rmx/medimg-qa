@@ -18,13 +18,13 @@ models:
     license_weights: "no explicit license for the released checkpoint (none in the release or README); the training videos are shared under a non-commercial data use agreement (https://github.com/echonet/dynamic/blob/master/README.md, https://echonet.github.io/dynamic/). Treat as restricted / research-only and obtain written permission from the authors before any use beyond that."
     license_flags: [custom, non_commercial]
     license_source: https://github.com/echonet/dynamic/blob/master/LICENSE.txt
-    default_enabled: false
+    default_enabled: true  # licencias solo informativas (2026-11-04)
     approx_vram_gb: unknown
     pip_install: "pip install torch torchvision  # the adapter re-implements upstream inference (torchvision r2plus1d_18 + fc->1); upstream package itself: git clone https://github.com/echonet/dynamic.git"
     notes: >
       Backs eco_echo_ef (src/medimg_kaggle/adapters/echonet_dynamic.py).
-      Disabled by default: requires allow_restricted_weights=True or
-      MEDIMG_ALLOW_RESTRICTED_WEIGHTS=1 plus a local checkpoint. Inference
+      Enabled by default (licenses are informational only, 2026-11-04); needs
+      a local checkpoint (MEDIMG_ECHONET_WEIGHTS), never downloaded. Inference
       mirrors echonet.utils.video (112x112, 32 frames, period 2, EF averaged
       over all clips, streamed in batches). Normalization needs the
       TRAINING-split per-channel mean/std (upstream computes them with
@@ -44,13 +44,13 @@ models:
     license_weights: "unknown - no license stated for the checkpoints or the TN3K dataset in the upstream README; the MIT license covers the code only. Treat as restricted until the authors confirm terms."
     license_flags: [custom]
     license_source: https://github.com/haifangong/TRFE-Net-for-thyroid-nodule-segmentation/blob/main/README.md
-    default_enabled: false
+    default_enabled: true  # licencias solo informativas (2026-11-04)
     approx_vram_gb: unknown
     pip_install: "pip install torch torchvision && git clone https://github.com/haifangong/TRFE-Net-for-thyroid-nodule-segmentation.git  # model.trfeplus.TRFEPLUS is imported from the clone"
     notes: >
       Backs eco_thyroid_tirads (src/medimg_kaggle/adapters/thyroid_trfe.py,
-      src/medimg_kaggle/qa/tirads.py). Disabled by default: requires
-      allow_restricted_weights=True or MEDIMG_ALLOW_RESTRICTED_WEIGHTS=1.
+      src/medimg_kaggle/qa/tirads.py). Enabled by default (licenses are
+      informational only, 2026-11-04); needs MEDIMG_TRFE_REPO + MEDIMG_TRFE_WEIGHTS.
       Inference mirrors upstream eval.py (224x224, ImageNet normalization,
       sigmoid > 0.5); weights loaded with torch.load(weights_only=True). The model does not predict composition, echogenicity,
       margin or echogenic foci; without them the TI-RADS level is a lower

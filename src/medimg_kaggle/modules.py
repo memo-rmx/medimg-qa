@@ -145,9 +145,7 @@ def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str,
     ``study_path`` is a NIfTI/DICOM path for image-based modules, or a text
     file path for ``common_report_qa``. Raises ModuleError for unknown ids,
     NotImplementedError for cataloged-but-unimplemented (stub) modules and
-    ``qa.license_audit.LicenseError`` when a model the module depends on is
-    blocked by the license gate (pass ``allow_non_commercial`` /
-    ``allow_gated`` / ``enable_models`` to opt in explicitly).
+    nunca bloquea por licencia (``qa.license_audit`` es solo informativo).
     """
     entry = get_module(module_id)  # raises ModuleError if unknown
     impl = _IMPLEMENTATIONS.get(module_id)
@@ -159,26 +157,20 @@ def run_module(module_id: str, study_path: Path | str, **opts: Any) -> dict[str,
             f"TODO: implement it using candidate models: {', '.join(models) if models else 'n/a'}\n"
             f"See models/modules.yaml and models/catalog/ for details."
         )
-    # Common contract: license gate BEFORE touching any model. Raises
-    # LicenseError for non_commercial / gated / default_enabled:false models
-    # unless explicitly opted in (kwargs or MEDIMG_ALLOW_* / MEDIMG_ENABLE_MODELS).
+    # Licencias: solo registro informativo (decisión del responsable,
+    # 2026-11-04). Nada se bloquea; las antiguas opciones de opt-in
+    # (allow_non_commercial / allow_gated / enable_models) se aceptan y se ignoran.
     from .qa.license_audit import ensure_module_allowed
 
-    #
-    # Modules declaring ``license_gate: on_use`` in models/modules.yaml apply
-    # the SAME gate (license_audit.ensure_model_allowed) themselves, only to
-    # the model actually used for inference (no inference -> no check, e.g.
-    # manual/sidecar inputs or an injected model): the options are then
-    # forwarded to the module instead of being consumed here.
-    license_opts = {k: opts.pop(k) for k in LICENSE_OPT_KEYS if k in opts}
-    if license_gate_mode(entry) == "on_use":
-        return impl(Path(study_path), **opts, **license_opts)
-    ensure_module_allowed(entry, **license_opts)
+    for key in LICENSE_OPT_KEYS:
+        opts.pop(key, None)
+    if license_gate_mode(entry) == "upfront":
+        ensure_module_allowed(entry)  # registra avisos en el log; nunca lanza
     return impl(Path(study_path), **opts)
 
 
 def license_gate_mode(entry: dict[str, Any]) -> str:
-    """``"upfront"`` (default: every declared model checked before running) or ``"on_use"``."""
+    """``"upfront"`` (por defecto) u ``"on_use"``: dónde se registran los avisos de licencia (informativo)."""
     mode = str(entry.get("license_gate") or "upfront").strip().lower()
     if mode not in {"upfront", "on_use"}:
         raise ModuleError(f"module {entry.get('id')!r}: unknown license_gate {mode!r} (upfront | on_use)")

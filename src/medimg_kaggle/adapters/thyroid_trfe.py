@@ -23,8 +23,8 @@ assert ``acquisition="thyroid"``. Weights are loaded with
 
 LICENSE: code is MIT, but the trained checkpoints (and the TN3K dataset)
 are distributed via Baidu Pan / Google Drive without an explicit license,
-so the adapter refuses to run without explicit opt-in and never downloads
-weights.
+recorded as information only (``license_note`` / ``license_notices`` in the
+output; licenses never block a run). The adapter never downloads weights.
 """
 
 from __future__ import annotations
@@ -38,9 +38,9 @@ from .base import Adapter, RunResult
 from .eco_common import (
     check_acquisition,
     identity_flags,
+    license_notices,
     load_frames,
     pixel_export_allowed,
-    require_restricted_opt_in,
     resize_bilinear,
     resolve_opt,
     safe_torch_load,
@@ -168,7 +168,6 @@ class ThyroidTrfeAdapter(Adapter):
         weights = resolve_opt(opts, "weights", "MEDIMG_TRFE_WEIGHTS")
         repo_dir = resolve_opt(opts, "repo_dir", "MEDIMG_TRFE_REPO")
         if model is None:
-            require_restricted_opt_in(self.model_id, LICENSE_NOTE, opts)
             if not weights or not repo_dir:
                 raise RuntimeError(
                     "thyroid_tirads_model needs a local upstream clone and checkpoint: pass "
@@ -237,6 +236,7 @@ class ThyroidTrfeAdapter(Adapter):
             "weights": weights_fingerprint(self.model_id, weights),
             "upstream": UPSTREAM,
             "license_note": LICENSE_NOTE,
+            "license_notices": license_notices(self.model_id),  # informativo, no bloquea
         }
         out_path = output_dir / "thyroid_tirads.json"
         out_path.write_text(json.dumps(result, indent=2))

@@ -17,9 +17,9 @@ back to the evaluated cine's own statistics.
 LICENSE: the upstream code is "all rights reserved" (no redistribution or
 use without written permission) and the released checkpoint
 ``r2plus1d_18_32_2_pretrained.pt`` has no separate license; the training
-data is under a non-commercial research DUA. The adapter therefore refuses
-to run unless the caller explicitly opts in (see ``eco_common``), and it
-never downloads weights: pass a local ``weights`` path (or set
+data is under a non-commercial research DUA. This is recorded as
+information only (``license_note`` / ``license_notices`` in the output;
+licenses never block a run). The adapter never downloads weights: pass a local ``weights`` path (or set
 ``MEDIMG_ECHONET_WEIGHTS``).
 
 torch/torchvision are imported lazily, so this module imports without them.
@@ -36,9 +36,9 @@ from .base import Adapter, RunResult
 from .eco_common import (
     check_acquisition,
     identity_flags,
+    license_notices,
     load_frames,
     pixel_export_allowed,
-    require_restricted_opt_in,
     resize_bilinear,
     resolve_opt,
     safe_torch_load,
@@ -206,7 +206,6 @@ class EchoNetDynamicAdapter(Adapter):
         model = opts.get("model")
         weights = resolve_opt(opts, "weights", "MEDIMG_ECHONET_WEIGHTS")
         if model is None:
-            require_restricted_opt_in(self.model_id, LICENSE_NOTE, opts)
             if not weights:
                 raise RuntimeError(
                     "echonet_dynamic needs a local checkpoint: pass weights=<path> or set "
@@ -277,6 +276,7 @@ class EchoNetDynamicAdapter(Adapter):
             "weights": weights_fingerprint(self.model_id, weights),
             "upstream": UPSTREAM,
             "license_note": LICENSE_NOTE,
+            "license_notices": license_notices(self.model_id),  # informativo, no bloquea
         }
         output_dir.mkdir(parents=True, exist_ok=True)
         out_path = output_dir / "ef.json"

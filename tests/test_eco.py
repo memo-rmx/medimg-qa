@@ -16,7 +16,6 @@ np = pytest.importorskip("numpy")
 from medimg_kaggle.adapters import EchoNetDynamicAdapter, ThyroidTrfeAdapter, get_adapter  # noqa: E402
 from medimg_kaggle.adapters.eco_common import (  # noqa: E402
     AcquisitionError,
-    RestrictedWeightsError,
     resize_bilinear,
     safe_torch_load,
 )
@@ -66,14 +65,15 @@ class _NoGrad:
         return False
 
 
-@pytest.fixture(autouse=True)
-def _eco_models_enabled(monkeypatch):
-    """Common license gate: ECO models are default_enabled: false (echonet also non_commercial).
+LICENSE_ENV_VARS = ("MEDIMG_ENABLE_MODELS", "MEDIMG_ALLOW_NON_COMMERCIAL", "MEDIMG_ALLOW_GATED",
+                    "MEDIMG_ALLOW_RESTRICTED_WEIGHTS")
 
-    Tests opt in explicitly; ``test_eco_modules_blocked_by_license_gate`` checks the default.
-    """
-    monkeypatch.setenv("MEDIMG_ENABLE_MODELS", "thyroid_tirads_model,echonet_dynamic")
-    monkeypatch.setenv("MEDIMG_ALLOW_NON_COMMERCIAL", "1")
+
+@pytest.fixture(autouse=True)
+def _no_license_opt_in(monkeypatch):
+    """Licencias solo informativas: todas las pruebas corren SIN ningún opt-in."""
+    for var in LICENSE_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
 
 
 @pytest.fixture
@@ -177,15 +177,16 @@ def test_eco_adapters_registered():
     assert isinstance(get_adapter("thyroid_tirads_model"), ThyroidTrfeAdapter)
 
 
-def test_catalog_marks_eco_weights_restricted():
+def test_catalog_records_eco_licenses_but_enables_models():
     from medimg_kaggle.catalog import get_model
 
+    # Los flags siguen en el catálogo como registro, pero los modelos están habilitados.
     ef = get_model("echonet_dynamic")
-    assert "non_commercial" in ef["license_flags"] and ef["default_enabled"] is False
+    assert "non_commercial" in ef["license_flags"] and ef["default_enabled"] is True
     assert ef["license_source"].startswith("https://")
     thy = get_model("thyroid_tirads_model")
     assert thy["upstream_repo"].startswith("https://github.com/haifangong/")
-    assert "custom" in thy["license_flags"] and thy["default_enabled"] is False
+    assert "custom" in thy["license_flags"] and thy["default_enabled"] is True
 
 
 # --------------------------------------------------------------------------- helpers
@@ -346,9 +347,9 @@ def test_runner_manifest_for_failing_eco_input_has_no_paths_or_traceback(tmp_pat
     case.mkdir(parents=True)
     _us_dicom(case / "IM_revelador_1.dcm", _speckle((8, 32, 32)), **A4C_TAGS)
     _us_dicom(case / "IM_revelador_2.dcm", _speckle((8, 32, 32)), PatientID="SYNTH-PT-0002", **A4C_TAGS)
-    monkeypatch.setenv("MEDIMG_ALLOW_RESTRICTED_WEIGHTS", "1")
     code, manifest = _run_runner(tmp_path, monkeypatch, "eco_echo_ef")
-    assert code != 0
+    assert code not in (0, 4) and "blocked_by_license" not in json.dumps(manifest)
+    assert manifest["license_notices"].get("echonet_dynamic")  # aviso informativo
     runs = manifest["runs"]
     assert runs and all(r["status"] == "error" for r in runs)
     text = json.dumps(manifest)
@@ -428,20 +429,17 @@ def test_echonet_checkpoint_loaded_with_weights_only(tmp_path, fake_torch, monke
     monkeypatch.setattr(mod, "build_model", lambda state, device: FakeEFModel(50.0))
     f = _us_dicom(tmp_path / "a4c.dcm", _speckle((12, 48, 48)), **A4C_TAGS)
     out = EchoNetDynamicAdapter().run(f, tmp_path / "out", weights=str(tmp_path / "w.pt"),
-                                      allow_restricted_weights=True, mean=TRAIN_MEAN, std=TRAIN_STD, frames=4)
+                                      mean=TRAIN_MEAN, std=TRAIN_STD, frames=4)
     assert fake_torch.load_calls and all(c["weights_only"] is True for c in fake_torch.load_calls)
     assert out.metadata["ef_percent"] == pytest.approx(50.0)
 
 
-def test_echo_ef_requires_opt_in_and_weights(tmp_path, monkeypatch):
-    monkeypatch.delenv("MEDIMG_ALLOW_RESTRICTED_WEIGHTS", raising=False)
+def test_echo_ef_requires_local_weights_not_opt_in(tmp_path, monkeypatch):
     monkeypatch.delenv("MEDIMG_ECHONET_WEIGHTS", raising=False)
     f = tmp_path / "cine.npy"
     np.save(f, _speckle((8, 32, 32)))
-    with pytest.raises(RestrictedWeightsError):
-        EchoNetDynamicAdapter().run(f, tmp_path / "out")
     with pytest.raises(RuntimeError, match="local checkpoint"):
-        EchoNetDynamicAdapter().run(f, tmp_path / "out", allow_restricted_weights=True)
+        EchoNetDynamicAdapter().run(f, tmp_path / "out")
 
 
 def test_echo_ef_refuses_without_training_stats(tmp_path, fake_torch, monkeypatch):
@@ -547,23 +545,31 @@ def test_echo_ef_burned_in_marks_case(tmp_path, fake_torch):
 THYROID_TAGS = dict(BodyPartExamined="THYROID", PixelSpacing=[0.2, 0.2], BurnedInAnnotation="NO")
 
 
-def test_eco_modules_blocked_by_license_gate(tmp_path, monkeypatch):
-    from medimg_kaggle.qa.license_audit import LicenseError
+def test_eco_models_run_without_opt_in_and_record_license_notices(tmp_path, fake_torch):
+    # Licencias solo informativas: sin env vars ni opciones, los dos módulos corren.
+    thy = _us_dicom(tmp_path / "thy.dcm", _speckle((200, 200)), **THYROID_TAGS)
+    a4c = _us_dicom(tmp_path / "a4c.dcm", _speckle((8, 32, 32)), **A4C_TAGS)
+    cases = {
+        "eco_thyroid_tirads": (thy, dict(model=FakeTrfe(box=(60, 60, 120, 120)))),
+        "eco_echo_ef": (a4c, dict(model=FakeEFModel(), mean=TRAIN_MEAN, std=TRAIN_STD, frames=4)),
+    }
+    for module, (f, kw) in cases.items():
+        base = run_module(module, f, output_dir=tmp_path / f"{module}_a", **kw)
+        assert base["license_note"] and isinstance(base["license_notices"], list)
+        # Las opciones antiguas se aceptan y no cambian nada.
+        old = run_module(module, f, output_dir=tmp_path / f"{module}_b", allow_non_commercial=False,
+                         allow_gated=False, enable_models=[], allow_restricted_weights=False, **kw)
+        strip = lambda r: {k: v for k, v in r.items() if k not in ("output_path", "mask_path")}  # noqa: E731
+        assert strip(old) == strip(base)
+        assert not any("licen" in i.lower() for i in base["issues"])
+    ef = run_module("eco_echo_ef", a4c, output_dir=tmp_path / "ef", **cases["eco_echo_ef"][1])
+    assert ef["license_notices"]  # non_commercial queda registrado como aviso
 
-    monkeypatch.delenv("MEDIMG_ENABLE_MODELS", raising=False)
-    monkeypatch.delenv("MEDIMG_ALLOW_NON_COMMERCIAL", raising=False)
+
+def test_thyroid_requires_local_weights_not_opt_in(tmp_path, monkeypatch):
+    monkeypatch.delenv("MEDIMG_TRFE_WEIGHTS", raising=False)
+    monkeypatch.delenv("MEDIMG_TRFE_REPO", raising=False)
     f = _us_dicom(tmp_path / "thy.dcm", _speckle((64, 64)), **THYROID_TAGS)
-    for module in ("eco_thyroid_tirads", "eco_echo_ef"):
-        with pytest.raises(LicenseError):
-            run_module(module, f, output_dir=tmp_path / "out")
-
-
-def test_thyroid_requires_opt_in(tmp_path, monkeypatch):
-    monkeypatch.delenv("MEDIMG_ALLOW_RESTRICTED_WEIGHTS", raising=False)
-    f = _us_dicom(tmp_path / "thy.dcm", _speckle((64, 64)), **THYROID_TAGS)
-    with pytest.raises(RestrictedWeightsError):
-        run_module("eco_thyroid_tirads", f, output_dir=tmp_path / "out")
-    monkeypatch.setenv("MEDIMG_ALLOW_RESTRICTED_WEIGHTS", "1")
     with pytest.raises(RuntimeError, match="nothing is downloaded"):
         run_module("eco_thyroid_tirads", f, output_dir=tmp_path / "out")
 
@@ -825,7 +831,7 @@ def test_weights_field_is_content_hash_without_path(tmp_path, fake_torch, monkey
     w.write_bytes(content)
     (wdir / "nombre_pesos_revelador.pt.norm.json").write_text(json.dumps({"mean": TRAIN_MEAN, "std": TRAIN_STD}))
     f = _us_dicom(tmp_path / "a4c.dcm", _speckle((12, 48, 48)), **A4C_TAGS)
-    out = EchoNetDynamicAdapter().run(f, tmp_path / "out", weights=str(w), allow_restricted_weights=True,
+    out = EchoNetDynamicAdapter().run(f, tmp_path / "out", weights=str(w),
                                       frames=4).metadata
     expected = f"echonet_dynamic:sha256-{hashlib.sha256(content).hexdigest()[:16]}"
     assert out["weights"] == expected
