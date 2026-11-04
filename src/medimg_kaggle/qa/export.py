@@ -310,6 +310,25 @@ _TC_BMD = Obj({
     "classification": enum("osteoporosis_likely", "low_bmd_possible", "normal_likely"), "caveat_level": TEXT, "caveat_contrast": TEXT, "aorta_median_hu": NUM,
 })
 
+# RADAR (qa/tc/radar.py): ids, órganos y etiquetas solo del vocabulario fijo upstream.
+from .tc.radar_vocab import FINDINGS as _RADAR_FINDINGS, ORGANS as _RADAR_ORGANS  # noqa: E402
+
+_RADAR_ORGAN = enum(*_RADAR_ORGANS)
+_RADAR_ID = enum(*(f[0] for f in _RADAR_FINDINGS))
+_TC_RADAR = Obj({
+    **_TC_BASE,
+    "model": enum("radar"), "status": enum("ok", "not_assessable"),
+    "weights": Pattern(r"radar:sha256-[0-9a-f]{16}|predict-callable|unknown"),
+    "upstream": URL, "upstream_commit": Pattern(r"[0-9a-f]{40}"), "license": enum("CC BY-NC-SA 4.0"),
+    "research_only": BOOL, "clinical_use_warning": TEXT, "caveats": ListOf(TEXT), "threshold": NUM,
+    "findings": ListOf(Obj({"id": _RADAR_ID, "organ": _RADAR_ORGAN,
+                            "finding": enum(*(f[2] for f in _RADAR_FINDINGS)),
+                            "score": NUM, "flagged": BOOL})),
+    "flagged": ListOf(_RADAR_ID),
+    "organs": Obj({o: Obj({"assessed": BOOL, "n_scored": NUM, "n_flagged": NUM}) for o in _RADAR_ORGANS}),
+    "n_scored": NUM, "n_flagged": NUM, "organs_not_assessed": ListOf(_RADAR_ORGAN),
+})
+
 #: Allowlist of the ``metadata`` returned by each raw model adapter.
 ADAPTER_SCHEMAS: dict[str, Spec] = {
     "totalsegmentator": _TOTALSEG,
@@ -338,6 +357,7 @@ MODULE_SCHEMAS: dict[str, Spec] = {
     "tc_critical": _TC_CRITICAL,
     "tc_cac": _TC_CAC,
     "tc_bmd": _TC_BMD,
+    "tc_radar_findings": _TC_RADAR,
     "common_prior_comparison": Obj({
         "identity": Obj({"status": enum("verified"), "patient_pseudo_id": PSEUDO,
                          "current_study_pseudo_id": PSEUDO, "prior_study_pseudo_id": PSEUDO}),
@@ -358,7 +378,8 @@ MODULE_SCHEMAS: dict[str, Spec] = {
         "models": ListOf(Obj({
             "id": TOKEN, "name": TEXT, "license_flags": ListOf(TOKEN), "license_weights": TEXT,
             "license_source": ListOf(URL), "license_verified": DATE, "status": TOKEN, "verified": BOOL,
-            "default_enabled": BOOL, "enabled_by_default": BOOL, "issues": ListOf(TEXT),
+            "default_enabled": BOOL, "enabled_by_default": BOOL, "research_only": BOOL,
+            "clinical_use_warning": TEXT, "issues": ListOf(TEXT),
         })),
         "modules": ListOf(Obj({"id": TOKEN, "models": ListOf(TOKEN), "blocked_models": ListOf(TOKEN),
                                "missing_models": ListOf(TOKEN), "enabled_by_default": BOOL})),

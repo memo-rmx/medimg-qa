@@ -321,6 +321,35 @@ models:
       <=160 HU low BMD possible). Screening aid only, not a DXA substitute;
       learned BMD regressors were not adopted (no vetted permissive upstream).
 
+  - id: radar
+    medmlx_package: null
+    name: "RADAR (Alibaba DAMO Academy) - VLM generalista para TC abdominal con contraste"
+    modality: TC (abdomen, con contraste)
+    task: puntuación de 146 hallazgos en 18 órganos (visión-lenguaje, 3D)
+    upstream_repo: https://github.com/alibaba-damo-academy/damo-radar
+    weights_source: "huggingface.co/radar-generalist/RADAR (repo que usa download_scripts/download_checkpoints.py upstream; el pedido citaba huggingface.co/Alibaba-DAMO-Academy/RADAR). Se descargan SOLO dentro de Kaggle."
+    license_code: CC BY-NC-SA 4.0
+    license_weights: "CC BY-NC-SA 4.0, solo investigación (README upstream: 'intended for research purposes only'). No apto para uso clínico. Tarjeta de HF no leída (huggingface.co no accesible desde la sesión)."
+    license_source:
+      - https://github.com/alibaba-damo-academy/damo-radar/blob/0dbf0ece209b77d722588e5e7943014d3db48f7f/LICENSE
+      - https://github.com/alibaba-damo-academy/damo-radar/blob/0dbf0ece209b77d722588e5e7943014d3db48f7f/README.md
+      - https://huggingface.co/Alibaba-DAMO-Academy/RADAR
+    license_verified: "2026-11-04"
+    license_flags: [non_commercial]
+    default_enabled: false
+    research_only: true
+    approx_vram_gb: unknown
+    pip_install: "pip install -r requirements.txt (del repo upstream; transformers==4.25, timm==0.4.12, monai, SimpleITK)"
+    notes: >
+      Usado por tc_radar_findings (src/medimg_kaggle/qa/tc/radar.py). Bloqueado
+      por defecto: MEDIMG_ENABLE_MODELS=radar y MEDIMG_ALLOW_NON_COMMERCIAL=1.
+      En Kaggle el módulo clona upstream en el commit 0dbf0ec, instala sus
+      requirements y descarga checkpoint_radar_pretrain.pth y bert-base-chinese
+      en /kaggle/working; nunca en el repo ni localmente. Upstream carga el
+      checkpoint con torch.load(weights_only=False) (pickle): solo usar pesos
+      del repo oficial. Upstream recomienda GPU A100/H20; en una T4 de Kaggle
+      puede no caber. Paper: Science 2026, doi:10.1126/science.aec6129.
+
   # --- Candidatos agregados 2026-11-03 (modo pruebas) ---
   # Campos extra: license_sources (lista de URL donde se leyeron los términos),
   # license_verified (fecha AAAA-MM-DD de la lectura, o null si no se pudo leer),

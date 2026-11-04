@@ -55,6 +55,17 @@ modules:
     models: [totalsegmentator, opportunistic_bmd]
     description: Opportunistic BMD flag from L1 trabecular HU on routine CT (Pickhardt 2013 cut-offs).
 
+  - id: tc_radar_findings
+    modality: tc
+    priority: P2
+    status: implemented
+    models: [radar]
+    # The module applies the common license gate itself before downloading or
+    # running RADAR (non_commercial + default_enabled: false), so it receives
+    # the opt-ins instead of having them consumed by run_module.
+    license_gate: on_use
+    description: "RESEARCH ONLY, NOT FOR CLINICAL USE. RADAR (Alibaba DAMO, CC BY-NC-SA 4.0) vision-language model on contrast-enhanced abdominal CT - uncalibrated scores for 146 findings in 18 organs. Blocked by default: needs MEDIMG_ENABLE_MODELS=radar and MEDIMG_ALLOW_NON_COMMERCIAL=1; weights are downloaded only inside Kaggle."
+
   - id: rx_chest
     modality: rx
     priority: P1

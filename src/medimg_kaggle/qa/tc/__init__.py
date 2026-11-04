@@ -1,4 +1,4 @@
-"""TC (CT) QA modules: lung nodules + follow-up, critical findings, CAC, BMD.
+"""TC (CT) QA modules: lung nodules + follow-up, critical findings, CAC, BMD, RADAR.
 
 ``TC_IMPLEMENTATIONS`` is merged into ``medimg_kaggle.modules._IMPLEMENTATIONS``.
 Each runner imports its heavy dependencies lazily.
@@ -26,4 +26,5 @@ TC_IMPLEMENTATIONS: dict[str, Callable[..., dict[str, Any]]] = {
     "tc_critical": _lazy("critical"),
     "tc_cac": _lazy("cac"),
     "tc_bmd": _lazy("bmd"),
+    "tc_radar_findings": _lazy("radar"),
 }

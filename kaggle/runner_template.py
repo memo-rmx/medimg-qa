@@ -47,6 +47,9 @@ PIP_REQUIREMENTS = {
     "tc_critical": ["TotalSegmentator", "scipy"],
     "tc_cac": ["TotalSegmentator", "scipy"],
     "tc_bmd": ["TotalSegmentator", "scipy"],
+    # Only light deps here: RADAR's own requirements are installed by the module
+    # AFTER the license gate (qa/tc/radar.py), together with the weights.
+    "tc_radar_findings": ["dicom2nifti", "huggingface_hub"],
     "lung-nodule": ["monai[nibabel,itk]", "pytorch-ignite", "torchvision"],
     "rx_chest": ["torchxrayvision"],
     "common_technical_qa": ["pydicom"],
