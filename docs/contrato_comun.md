@@ -69,6 +69,7 @@ Cada entrada de `models/catalog/*.yaml` sigue documentando su licencia, como reg
 ## 4. Qué debe hacer un módulo nuevo
 
 1. Declarar sus modelos en `models/modules.yaml`. Los avisos de licencia se registran solos, vía `run_module` (no bloquean).
+   Registrar su implementación en su propio archivo `src/medimg_kaggle/qa/registry_<modalidad>.py` (`IMPLEMENTATIONS = {"id": LazyImpl("medimg_kaggle.qa.<módulo>", "<función>")}`), **nunca** en `modules.py`: `modules.py` descubre esos archivos solo y es idéntico en todas las ramas, así que combinar ramas de modalidad no pierde código (`tests/test_module_registry.py`).
 2. Para cada modelo nuevo del catálogo, registrar `license_source(s)` y `license_verified`, y marcar `non_commercial`/`gated`/`research_only` cuando corresponda (informativo).
 3. Si exporta datos derivados de DICOM: pseudonimizar con `contract.pseudonymize` y devolver un bloque `identity`.
 4. Declarar el esquema de su resultado en `export.MODULE_SCHEMAS` (si no, el manifest no exporta nada de él).
