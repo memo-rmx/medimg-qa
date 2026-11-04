@@ -122,9 +122,38 @@ _IMPLEMENTATIONS: dict[str, Callable[..., dict[str, Any]]] = {
     "common_license_audit": _run_common_license_audit,
 }
 
-from .qa.tc import TC_IMPLEMENTATIONS  # noqa: E402  (tc_lung_nodules, tc_critical, tc_cac, tc_bmd)
 
-_IMPLEMENTATIONS.update(TC_IMPLEMENTATIONS)
+#: Registros de modalidad: cada archivo ``medimg_kaggle/qa/registry_<modalidad>.py``
+#: exporta ``IMPLEMENTATIONS`` (dict id -> callable). Se descubren solos, así que
+#: cada rama de modalidad solo añade su propio archivo y combinar ramas nunca
+#: toca líneas compartidas de este archivo (antes, dos fábricas casi idénticas
+#: añadidas en el mismo sitio se fusionaban mal y se perdía un ``return _run``).
+_BASE_IMPLEMENTATIONS = frozenset(_IMPLEMENTATIONS)
+
+
+def _modality_implementations() -> dict[str, Callable[..., dict[str, Any]]]:
+    import importlib
+    import pkgutil
+
+    from . import qa
+
+    found: dict[str, Callable[..., dict[str, Any]]] = {}
+    for info in sorted(pkgutil.iter_modules(qa.__path__), key=lambda i: i.name):
+        if not info.name.startswith("registry_"):
+            continue
+        impls = getattr(importlib.import_module(f"{qa.__name__}.{info.name}"), "IMPLEMENTATIONS", None)
+        if not isinstance(impls, dict):
+            raise ModuleError(f"qa/{info.name}.py must export an IMPLEMENTATIONS dict")
+        for module_id, impl in impls.items():
+            if module_id in _BASE_IMPLEMENTATIONS or module_id in found:
+                raise ModuleError(f"module {module_id!r} registered twice (qa/{info.name}.py)")
+            if not callable(impl):
+                raise ModuleError(f"module {module_id!r} in qa/{info.name}.py is not callable")
+            found[module_id] = impl
+    return found
+
+
+_IMPLEMENTATIONS.update(_modality_implementations())
 
 
 #: Keyword options consumed by the license gate (never forwarded to modules).
