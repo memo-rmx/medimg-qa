@@ -1,3 +1,14 @@
+> **English summary.** `medimg-qa` (package `medimg-kaggle`) is a bridge that lets the medical-imaging
+> models packaged by [MedMLX](https://github.com/MedMLX/medmlx) (native MLX, Apple Silicon only) run from
+> Windows/Linux through their original PyTorch/upstream implementations on Kaggle GPUs. It includes a
+> per-modality model catalog (CT, X-ray, MRI, mammography, echo) with source, weights and license notes;
+> a common adapter interface (real TotalSegmentator and TorchXRayVision adapters, explicit stubs for the
+> rest); Kaggle job generation/submission and a GPU smoke-test notebook using public sample data only;
+> rule-based technical QA modules (DICOM header vs. order, report consistency); Spanish radiology
+> dictation helpers; and an optional MCP server so an AI agent can list models and submit jobs. Tests use
+> mocks and synthetic data only — no credentials, network or real weights. **Research/QA support tool,
+> not a medical device; not clinically validated.** Docs below are in Spanish.
+
 # medimg-kaggle
 
 Puente entre el catálogo de modelos de **[MedMLX](https://github.com/MedMLX/medmlx)**
